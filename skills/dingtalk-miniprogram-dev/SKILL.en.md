@@ -5,6 +5,8 @@ description: English edition of the SOP for native DingTalk Mini Programs (AXML/
 
 # Native DingTalk Mini Program SOP (with `dingtalk-miniapp-mcp`)
 
+For server v0.3.0, check that MCP initialization reports 0.3.0 and lists 14 tools. Use Node 22+ with local Chrome or Chromium for simulator operations.
+
 Companion to the thin MCP server `dingtalk-miniapp-mcp`: standard call order, parameter cheat sheet, troubleshooting and capability limits. (The Chinese edition `SKILL.md` is canonical; keep both in sync.)
 
 ## 1. The 14 tools

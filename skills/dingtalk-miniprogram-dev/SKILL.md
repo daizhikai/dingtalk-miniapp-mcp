@@ -5,6 +5,8 @@ description: 原生钉钉小程序（AXML/ACSS/JS/JSON）本地开发、静态�
 
 # 原生钉钉小程序开发与调试 SOP（配合 `dingtalk-miniapp-mcp`）
 
+配套服务版本为 v0.3.0。升级后请确认 MCP 初始化返回 0.3.0，工具清单共 14 项。模拟器操作使用 Node 22+ 和本机 Chrome 或 Chromium。
+
 本 Skill 与 `dingtalk-miniapp-mcp`（瘦 MCP Server）配套使用，固化标准调用顺序、参数速查、排错策略与能力边界。
 
 ---

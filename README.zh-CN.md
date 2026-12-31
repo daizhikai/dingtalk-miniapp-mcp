@@ -2,17 +2,19 @@
 
 [English](README.md) | **简体中文**
 
-面向**原生钉钉小程序（AXML / ACSS / JS / JSON）**的本地 `stdio` MCP Server 与配套研发调试 Skill（完整覆盖 Phase 1 工程闭环 + Phase 2 无头 Web 模拟器 UI 自动化）。
+面向**原生钉钉小程序（AXML / ACSS / JS / JSON）**的本地 `stdio` MCP Server 与配套研发调试 Skill。
 
 采用 **“瘦 MCP + 胖 Skill”** 与 **双底座子进程隔离** 架构：
 - **瘦 MCP（14 个聚合工具）**：所有外部构建器、开放平台 SDK 与无头 Chrome CDP 均运行在独立子进程 Worker 中，彻底隔离 stdout 进度条与彩色输出，避免污染 MCP `stdio` JSON-RPC 通道。
 - **三层能力融合**：
-  - **零依赖核心**：原生钉钉小程序静态分析器（页面四件套、组件引用、微信语法误用、分包与体积检查）与显式可撤回的本地运行时 `log-bridge.js` / `dd-mock.js`。
+  - **无需可选 SDK 的核心能力**：原生钉钉小程序静态分析器（页面四件套、组件引用、微信语法误用、分包与体积检查）与显式可撤回的本地运行时 `log-bridge.js` / `dd-mock.js`。
   - **本地研发与无头模拟器（`minidev` + 原生 Chrome CDP）**：编译验证、热更新 DevServer、唤起桌面 IDE，以及无头 Web 模拟器渲染、语义快照（AXTree + `ref` 编号）、真实触控点击/输入/滚动、纯手机视口截屏与自动运行时日志采集。
   - **钉钉开放平台（`dingtalk-miniapp-opensdk` / `ding` CLI 兜底）**：支持 `accessToken` 与 `appKey + appSecret` 双鉴权，执行真机预览（含 `debug: true` 远程调试码）与代码上传（内置 dev 脚本防误传拦截）。
 - **胖 Skill**：配套 [skills/dingtalk-miniprogram-dev/SKILL.md](skills/dingtalk-miniprogram-dev/SKILL.md)，固化 AI 全链路研发排错 SOP 与安全门禁。
 
 ---
+
+参见 [v0.3.0 更新与升级说明](CHANGELOG.md)。服务要求 Node 18+，模拟器自动化要求 Node 22+ 及本机 Chrome 或 Chromium。
 
 ## 快速开始
 
@@ -217,7 +219,7 @@ ding_simulator({ action: "stop" })
 
 ## 已知限制
 
-- 目前仅在 macOS + Node 18+ 上验证过。
+- 模拟器已在 macOS 和 Node 26 上验证。
 - `minidev` 为第三方 SDK，其版本升级可能影响 Worker 适配（见 `src/workers/`）。
 - 本项目为非官方社区项目，与钉钉 / 阿里巴巴无隶属关系。
 

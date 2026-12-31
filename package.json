@@ -1,6 +1,6 @@
 {
   "name": "dingtalk-miniapp-mcp",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "description": "Local stdio MCP Server and Skill for native DingTalk Mini Program development (static analysis, build, headless simulator automation, preview/upload)",
   "type": "module",
   "main": "dist/index.js",
@@ -11,7 +11,7 @@
     "node": ">=18.0.0"
   },
   "scripts": {
-    "build": "tsc",
+    "build": "tsc && node -e \"require('node:fs').chmodSync('dist/index.js', 0o755)\"",
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
     "test:watch": "vitest",
@@ -45,6 +45,7 @@
     "skills",
     "README.md",
     "README.zh-CN.md",
+    "CHANGELOG.md",
     "LICENSE"
   ],
   "repository": {
