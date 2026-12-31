@@ -1,0 +1,6 @@
+{
+  "type": "mp",
+  "miniAppId": "5000000000000000",
+  "token": "replace-with-your-dingtalk-open-platform-token",
+  "desktop": true
+}

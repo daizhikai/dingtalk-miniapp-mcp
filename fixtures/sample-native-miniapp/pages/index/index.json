@@ -1,0 +1,6 @@
+{
+  "defaultTitle": "首页",
+  "usingComponents": {
+    "greeting-card": "/components/greeting-card/index"
+  }
+}
