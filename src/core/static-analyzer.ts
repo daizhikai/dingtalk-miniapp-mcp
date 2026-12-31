@@ -358,10 +358,11 @@ export async function analyzeMiniAppProject(rawProjectPath: string): Promise<Sta
     }
   }
 
-  // 4. Bridge leftover detection
+  // 4. Bridge / dd-mock leftover detection
   const bridgeFile = path.join(projectPath, '.dingtalk-dev-mcp', 'log-bridge.js');
-  let bridgeDetected = await exists(bridgeFile);
-  if (bridgeDetected) {
+  const ddMockFile = path.join(projectPath, '.dingtalk-dev-mcp', 'dd-mock.js');
+  let bridgeDetected = (await exists(bridgeFile)) || (await exists(ddMockFile));
+  if (await exists(bridgeFile)) {
     issues.push({
       severity: 'info',
       rule: 'bridge-file-present',
@@ -369,15 +370,23 @@ export async function analyzeMiniAppProject(rawProjectPath: string): Promise<Sta
       message: '检测到开发态 Log Bridge 文件，上传发布前请先执行 ding_log_bridge(action: "cleanup")',
     });
   }
+  if (await exists(ddMockFile)) {
+    issues.push({
+      severity: 'info',
+      rule: 'dd-mock-file-present',
+      file: '.dingtalk-dev-mcp/dd-mock.js',
+      message: '检测到开发态 dd-mock.js 文件，上传发布前请先执行 ding_log_bridge(action: "cleanup")',
+    });
+  }
   if (await exists(appJsPath)) {
     const appJsContent = await fs.readFile(appJsPath, 'utf8');
-    if (appJsContent.includes('log-bridge')) {
+    if (appJsContent.includes('log-bridge') || appJsContent.includes('dd-mock')) {
       bridgeDetected = true;
       issues.push({
         severity: 'info',
         rule: 'bridge-reference-in-appjs',
         file: 'app.js',
-        message: 'app.js 中包含 log-bridge 引用，发版前请移除',
+        message: 'app.js 中包含 log-bridge 或 dd-mock 引用，发版前请移除',
       });
     }
   }

@@ -3,22 +3,40 @@ import path from 'node:path';
 
 export const BRIDGE_DIR_NAME = '.dingtalk-dev-mcp';
 export const BRIDGE_FILE_NAME = 'log-bridge.js';
+export const DD_MOCK_FILE_NAME = 'dd-mock.js';
 
 export interface BridgePresence {
   bridgeFileExists: boolean;
   bridgeFilePath: string;
+  ddMockFileExists: boolean;
+  ddMockFilePath: string;
   appJsReferenceLines: number[];
 }
 
+export interface DdMockOptions {
+  authCode?: string;
+  corpId?: string;
+  userInfo?: Record<string, unknown>;
+}
+
 export class LogBridgeManager {
-  getBridgePaths(projectPath: string): { dirPath: string; filePath: string; relativeRequire: string } {
+  getBridgePaths(projectPath: string): {
+    dirPath: string;
+    filePath: string;
+    ddMockFilePath: string;
+    relativeRequire: string;
+    ddMockRelativeRequire: string;
+  } {
     const absProject = path.resolve(projectPath);
     const dirPath = path.join(absProject, BRIDGE_DIR_NAME);
     const filePath = path.join(dirPath, BRIDGE_FILE_NAME);
+    const ddMockFilePath = path.join(dirPath, DD_MOCK_FILE_NAME);
     return {
       dirPath,
       filePath,
+      ddMockFilePath,
       relativeRequire: `./${BRIDGE_DIR_NAME}/log-bridge`,
+      ddMockRelativeRequire: `./${BRIDGE_DIR_NAME}/dd-mock`,
     };
   }
 
@@ -126,6 +144,79 @@ export class LogBridgeManager {
 `;
   }
 
+  generateDdMockSnippet(options: DdMockOptions = {}): string {
+    const authCode = options.authCode ?? 'mock-dingtalk-auth-code';
+    const corpId = options.corpId ?? 'ding-mock-corp-id';
+    const userInfo = options.userInfo ?? { userId: 'mock-user-001', name: 'Mock Developer' };
+
+    return `/* AUTO-GENERATED DEV-ONLY DD.* MOCK by dingtalk-dev-mcp. DO NOT SHIP TO PRODUCTION. */
+(function () {
+  var root = typeof globalThis !== 'undefined' ? globalThis : (typeof self !== 'undefined' ? self : this);
+  if (root && typeof root.dd !== 'undefined') {
+    return;
+  }
+  var MOCK_AUTH_CODE = ${JSON.stringify(authCode)};
+  var MOCK_CORP_ID = ${JSON.stringify(corpId)};
+  var MOCK_USER_INFO = ${JSON.stringify(userInfo)};
+  var myRef = root && typeof root.my !== 'undefined' ? root.my : {};
+
+  function invokeCallback(opts, payload) {
+    if (opts && typeof opts.success === 'function') opts.success(payload);
+    if (opts && typeof opts.complete === 'function') opts.complete(payload);
+  }
+
+  var ddShim = {
+    __isMock: true,
+    corpId: MOCK_CORP_ID,
+    httpRequest: function (opts) {
+      if (typeof myRef.request === 'function') return myRef.request(opts);
+      if (typeof myRef.httpRequest === 'function') return myRef.httpRequest(opts);
+      invokeCallback(opts, { status: 200, data: {} });
+    },
+    getAuthCode: function (opts) {
+      invokeCallback(opts, { authCode: MOCK_AUTH_CODE });
+    },
+    getCorpId: function (opts) {
+      invokeCallback(opts, { corpId: MOCK_CORP_ID });
+    },
+    complexChoose: function (opts) {
+      invokeCallback(opts, {
+        selectedCount: 1,
+        users: [{ userId: MOCK_USER_INFO.userId || 'mock-user-001', name: MOCK_USER_INFO.name || 'Mock Developer' }],
+        departments: []
+      });
+    },
+    setNavigationBar: function (opts) {
+      if (typeof myRef.setNavigationBar === 'function') return myRef.setNavigationBar(opts);
+      invokeCallback(opts, {});
+    }
+  };
+
+  var ddProxy = typeof Proxy === 'function'
+    ? new Proxy(ddShim, {
+        get: function (target, prop) {
+          if (prop in target) return target[prop];
+          if (myRef && prop in myRef) {
+            var val = myRef[prop];
+            return typeof val === 'function' ? val.bind(myRef) : val;
+          }
+          return function (opts) {
+            invokeCallback(opts, {});
+          };
+        }
+      })
+    : ddShim;
+
+  if (root) {
+    root.dd = ddProxy;
+  }
+  if (typeof module !== 'undefined' && module.exports) {
+    module.exports = ddProxy;
+  }
+})();
+`;
+  }
+
   async installFile(
     projectPath: string,
     collectorInfo: { ingestUrl: string; sessionToken: string },
@@ -143,16 +234,35 @@ export class LogBridgeManager {
     };
   }
 
+  async installDdMock(
+    projectPath: string,
+    options: DdMockOptions = {},
+  ): Promise<{ filePath: string; integrationSnippet: string }> {
+    const { dirPath, ddMockFilePath, ddMockRelativeRequire } = this.getBridgePaths(projectPath);
+    await fs.mkdir(dirPath, { recursive: true });
+    await fs.writeFile(ddMockFilePath, this.generateDdMockSnippet(options), 'utf8');
+    return {
+      filePath: ddMockFilePath,
+      integrationSnippet: `require('${ddMockRelativeRequire}'); // 放在 app.js 最顶部，仅用于本地 Web 模拟器调试，发版前务必移除`,
+    };
+  }
+
   async detectPresence(projectPath: string): Promise<BridgePresence> {
     const absProject = path.resolve(projectPath);
-    const { filePath } = this.getBridgePaths(absProject);
-    let bridgeFileExists = false;
-    try {
-      await fs.access(filePath);
-      bridgeFileExists = true;
-    } catch {
-      bridgeFileExists = false;
-    }
+    const { filePath, ddMockFilePath } = this.getBridgePaths(absProject);
+    const exists = async (p: string) => {
+      try {
+        await fs.access(p);
+        return true;
+      } catch {
+        return false;
+      }
+    };
+
+    const [bridgeFileExists, ddMockFileExists] = await Promise.all([
+      exists(filePath),
+      exists(ddMockFilePath),
+    ]);
 
     const appJsReferenceLines: number[] = [];
     const appJsPath = path.join(absProject, 'app.js');
@@ -160,7 +270,7 @@ export class LogBridgeManager {
       const content = await fs.readFile(appJsPath, 'utf8');
       const lines = content.split(/\r?\n/);
       lines.forEach((line, idx) => {
-        if (line.includes('log-bridge')) {
+        if (line.includes('log-bridge') || line.includes('dd-mock')) {
           appJsReferenceLines.push(idx + 1);
         }
       });
@@ -171,31 +281,44 @@ export class LogBridgeManager {
     return {
       bridgeFileExists,
       bridgeFilePath: filePath,
+      ddMockFileExists,
+      ddMockFilePath,
       appJsReferenceLines,
     };
   }
 
   async cleanup(projectPath: string): Promise<{
     removedBridgeFile: boolean;
+    removedDdMockFile: boolean;
     remainingAppJsReferenceLines: number[];
   }> {
     const absProject = path.resolve(projectPath);
-    const { dirPath, filePath } = this.getBridgePaths(absProject);
-    let removedBridgeFile = false;
+    const { dirPath, filePath, ddMockFilePath } = this.getBridgePaths(absProject);
+    const removeOne = async (p: string): Promise<boolean> => {
+      try {
+        await fs.unlink(p);
+        return true;
+      } catch {
+        return false;
+      }
+    };
+
+    const removedBridgeFile = await removeOne(filePath);
+    const removedDdMockFile = await removeOne(ddMockFilePath);
+
     try {
-      await fs.unlink(filePath);
-      removedBridgeFile = true;
       const leftover = await fs.readdir(dirPath);
       if (leftover.length === 0) {
         await fs.rmdir(dirPath);
       }
     } catch {
-      removedBridgeFile = false;
+      // dir may not exist
     }
 
     const presence = await this.detectPresence(absProject);
     return {
       removedBridgeFile,
+      removedDdMockFile,
       remainingAppJsReferenceLines: presence.appJsReferenceLines,
     };
   }

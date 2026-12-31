@@ -7,7 +7,10 @@ export type ErrorCode =
   | 'SDK_ERROR'
   | 'TIMEOUT'
   | 'COLLECTOR_NOT_RUNNING'
-  | 'BRIDGE_PRESENT_ON_UPLOAD';
+  | 'BRIDGE_PRESENT_ON_UPLOAD'
+  | 'SIMULATOR_NOT_RUNNING'
+  | 'ELEMENT_NOT_FOUND'
+  | 'CHROME_NOT_FOUND';
 
 export interface ToolErrorBody {
   code: ErrorCode;
@@ -72,4 +75,48 @@ export interface StaticAnalysisReport {
     bridgeDetected: boolean;
   };
   issues: StaticAnalysisIssue[];
+}
+
+export interface SimulatorRect {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+}
+
+export interface SimulatorElement {
+  ref: string;
+  role: string;
+  tag: string;
+  text?: string;
+  placeholder?: string;
+  value?: string;
+  id?: string;
+  className?: string;
+  selector: string;
+  rect: SimulatorRect;
+}
+
+export interface SimulatorSnapshot {
+  pageRoute: string;
+  textContent: string;
+  elements: SimulatorElement[];
+  axTree?: Array<{ role: string; name: string }>;
+}
+
+export interface SimulatorStatus {
+  running: boolean;
+  projectPath?: string;
+  simulatorUrl?: string;
+  pageRoute?: string;
+  startedAt?: string;
+  chromePath?: string;
+}
+
+export interface SimulatorScreenshotResult {
+  filePath: string;
+  bytes: number;
+  clipped: boolean;
+  base64: string;
+  clip?: SimulatorRect;
 }

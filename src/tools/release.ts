@@ -57,14 +57,14 @@ export function registerReleaseTool(server: McpServer, ctx: ToolContext): void {
 
       if (action === 'upload' && !allowBridgeOnUpload) {
         const presence = await ctx.logBridge.detectPresence(cfg.projectPath);
-        if (presence.bridgeFileExists || presence.appJsReferenceLines.length > 0) {
+        if (presence.bridgeFileExists || presence.ddMockFileExists || presence.appJsReferenceLines.length > 0) {
           return errorResult(
             'ding_release',
             'BRIDGE_PRESENT_ON_UPLOAD',
-            '上传前检测到开发态 Log Bridge 残留文件或 app.js 引用，已拦截以防调试代码发布上线',
+            '上传前检测到开发态 Log Bridge / dd-mock 残留文件或 app.js 引用，已拦截以防调试代码发布上线',
             Date.now() - started,
             {
-              remediation: '请先执行 ding_log_bridge(action: "cleanup") 并移除 app.js 中的 log-bridge 引用后重试',
+              remediation: '请先执行 ding_log_bridge(action: "cleanup") 并移除 app.js 中的 log-bridge / dd-mock 引用后重试',
               details: presence,
             },
             secrets,

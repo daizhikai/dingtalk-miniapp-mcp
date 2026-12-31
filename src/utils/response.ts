@@ -1,9 +1,13 @@
 import type { ErrorCode, ToolEnvelope } from '../types.js';
 import { redactObject, redactText } from './redact.js';
 
+export type ToolContentBlock =
+  | { type: 'text'; text: string }
+  | { type: 'image'; data: string; mimeType: string };
+
 export interface TextToolResult {
   [key: string]: unknown;
-  content: Array<{ type: 'text'; text: string }>;
+  content: ToolContentBlock[];
   isError?: boolean;
 }
 
@@ -20,6 +24,27 @@ export function okResult<T>(
   };
   return {
     content: [{ type: 'text', text: JSON.stringify(envelope, null, 2) }],
+  };
+}
+
+export function okImageResult<T>(
+  tool: string,
+  data: T,
+  imageBase64: string,
+  mimeType: string,
+  durationMs: number,
+  secrets: string[] = [],
+): TextToolResult {
+  const envelope: ToolEnvelope<T> = {
+    ok: true,
+    data: redactObject(data, secrets),
+    meta: { tool, durationMs: Math.max(0, Math.round(durationMs)) },
+  };
+  return {
+    content: [
+      { type: 'text', text: JSON.stringify(envelope, null, 2) },
+      { type: 'image', data: imageBase64, mimeType },
+    ],
   };
 }
 
