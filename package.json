@@ -1,7 +1,7 @@
 {
   "name": "dingtalk-dev-mcp",
-  "version": "0.1.0",
-  "description": "Local stdio MCP Server and Skill for native DingTalk Mini Program development (Phase 1)",
+  "version": "0.2.0",
+  "description": "Local stdio MCP Server and Skill for native DingTalk Mini Program development (Phase 1 + Phase 2 Web Simulator)",
   "type": "module",
   "main": "dist/index.js",
   "bin": {
@@ -14,7 +14,8 @@
     "build": "tsc",
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
-    "test:watch": "vitest"
+    "test:watch": "vitest",
+    "test:e2e:simulator": "node scripts/e2e-simulator-smoke.mjs"
   },
   "dependencies": {
     "@modelcontextprotocol/sdk": "^1.12.1",

@@ -1,14 +1,14 @@
 # dingtalk-dev-mcp
 
-面向**原生钉钉小程序（AXML / ACSS / JS / JSON）**的本地 `stdio` MCP Server 与配套研发调试 Skill（Phase 1）。
+面向**原生钉钉小程序（AXML / ACSS / JS / JSON）**的本地 `stdio` MCP Server 与配套研发调试 Skill（完整覆盖 Phase 1 工程闭环 + Phase 2 无头 Web 模拟器 UI 自动化）。
 
 采用 **“瘦 MCP + 胖 Skill”** 与 **双底座子进程隔离** 架构：
-- **瘦 MCP**：仅暴露 8 个高内聚聚合工具，所有外部工具均运行在独立子进程 Worker 中，彻底隔离 stdout 进度条与彩色输出，避免污染 MCP `stdio` JSON-RPC 通道。
-- **双底座分工**：
-  - 本地研发层（`minidev`）：编译验证、热更新 DevServer、唤起统一版「小程序开发者工具」（`dingtalk-biz` 等项目类型）。
-  - 钉钉平台层（`dingtalk-miniapp-opensdk` / `ding` CLI 兜底）：走钉钉开放平台 `miniAppId` + `token` 鉴权，执行真机预览（含 `--debug` 真机调试码）与代码上传。
-  - 零外部依赖核心：内置原生钉钉小程序静态分析器（页面四件套、组件引用、微信语法误用、分包与体积检查）和显式可撤回的本地运行时 Log Bridge。
-- **胖 Skill**：配套 [skills/dingtalk-miniprogram-dev/SKILL.md](skills/dingtalk-miniprogram-dev/SKILL.md)，固化 AI 研发排错 SOP 与安全门禁。
+- **瘦 MCP（11 个聚合工具）**：所有外部构建器、开放平台 SDK 与无头 Chrome CDP 均运行在独立子进程 Worker 中，彻底隔离 stdout 进度条与彩色输出，避免污染 MCP `stdio` JSON-RPC 通道。
+- **三层能力融合**：
+  - **零依赖核心**：原生钉钉小程序静态分析器（页面四件套、组件引用、微信语法误用、分包与体积检查）与显式可撤回的本地运行时 `log-bridge.js` / `dd-mock.js`。
+  - **本地研发与无头模拟器（`minidev` + 原生 Chrome CDP）**：编译验证、热更新 DevServer、唤起桌面 IDE，以及无头 Web 模拟器渲染、语义快照（AXTree + `ref` 编号）、真实触控点击/输入/滚动、纯手机视口截屏与自动运行时日志采集。
+  - **钉钉开放平台（`dingtalk-miniapp-opensdk` / `ding` CLI 兜底）**：支持 `accessToken` 与 `appKey + appSecret` 双鉴权，执行真机预览（含 `debug: true` 远程调试码）与代码上传（内置 dev 脚本防误传拦截）。
+- **胖 Skill**：配套 [skills/dingtalk-miniprogram-dev/SKILL.md](skills/dingtalk-miniprogram-dev/SKILL.md)，固化 AI 全链路研发排错 SOP 与安全门禁。
 
 ---
 
@@ -21,23 +21,11 @@ npm install
 npm run build
 ```
 
-### 2. 安装可选运行时底座（按需）
+> `minidev` 与 `dingtalk-miniapp-opensdk` 已声明为 `optionalDependencies`，安装时会自动拉取；无头模拟器直接复用本机已安装的 Google Chrome / Chromium（也可通过环境变量 `CHROME_PATH` 指定）。
 
-核心静态分析、Log Bridge 与 MCP 协议服务无需外部底座即可运行。若需在真实钉钉小程序项目上执行编译、唤起 IDE、预览与上传，请安装：
+### 2. 接入 MCP 客户端（Claude Code / Cursor / Antigravity 等）
 
-```bash
-# 本地编译、DevServer 与唤起桌面 IDE
-npm i -g minidev --registry=https://registry.npmmirror.com
-
-# 钉钉开放平台真机预览与代码上传（任选其一）
-npm i dingtalk-miniapp-opensdk
-# 或全局安装钉钉 CLI
-npm i -g dingtalk-design-cli --registry=https://registry.npmmirror.com
-```
-
-### 3. 接入 MCP 客户端（Claude Code / Cursor / Antigravity 等）
-
-在客户端的 MCP 配置文件中添加：
+在客户端的 MCP 配置文件（如 `~/.gemini/config/mcp_config.json`）中添加：
 
 ```json
 {
@@ -54,22 +42,25 @@ npm i -g dingtalk-design-cli --registry=https://registry.npmmirror.com
 }
 ```
 
-也可将配套 Skill 目录 `skills/dingtalk-miniprogram-dev/` 接入你的 AI 助手，获得完整的 SOP 引导。
+同时将配套 Skill 目录 `skills/dingtalk-miniprogram-dev/` 接入你的 AI 助手（如 `~/.gemini/config/skills/dingtalk-miniprogram-dev/SKILL.md`）。
 
 ---
 
-## 8 个聚合 MCP 工具
+## 11 个聚合 MCP 工具
 
 | 工具 | 用途 |
 | :--- | :--- |
 | `ding_env_check` | 探测 Node、桌面 IDE、`minidev`、`dingtalk-miniapp-opensdk`/`ding` 与项目凭据就绪态（脱敏） |
-| `ding_project_analyze` | 零依赖静态校验 `app.json`、页面四件套、`usingComponents`、微信语法误用、分包、体积与 Bridge 残留 |
+| `ding_project_analyze` | 零依赖静态校验 `app.json`、页面四件套、`usingComponents`、微信语法误用、分包、体积与 dev 脚本残留 |
 | `ding_project_open` | 通过 `minidev ide`（或 `ding dev ide`）唤起统一版小程序开发者工具打开项目 |
 | `ding_compile` | 在隔离子进程中运行 `minidev build`，返回结构化构建结果与产物路径 |
 | `ding_dev_server` | 管理 `minidev dev` 热更新会话（`start` / `stop` / `status`），自动采集构建/HMR 日志 |
+| `ding_simulator` | 启停/刷新无头 Web 模拟器，并支持纯手机视口裁切截屏（同步返回 PNG 图像块与保存路径） |
+| `ding_snapshot` | 提取当前模拟器小程序页面的语义快照（路由、可见文本、带 `ref` 编号的可交互元素、`axTree`） |
+| `ding_interact` | 在模拟器中按 `ref` / `selector` / `text` 执行真实触控 `tap`、`input`、`clear`、`scroll`，默认附带操作后最新快照 |
 | `ding_logs` | 查询、智能聚类分析或清空构建日志（`build`）与运行时日志（`runtime`） |
-| `ding_log_bridge` | 启停本地 `127.0.0.1` HTTP 日志接收器（带 `X-Bridge-Token`），生成与一键清理 dev 态 `.dingtalk-dev-mcp/log-bridge.js` |
-| `ding_release` | 执行钉钉开放平台真机预览（`preview`，支持 `debug` 真机调试码）与代码上传（`upload`，内置 Bridge 残留拦截） |
+| `ding_log_bridge` | 启停本地 `127.0.0.1` 日志接收器，生成与一键清理 `log-bridge.js` / `dd-mock.js` |
+| `ding_release` | 执行钉钉开放平台真机预览（`preview`，支持 `debug` 真机调试码）与代码上传（`upload`，内置 dev 残留拦截） |
 
 ---
 
@@ -83,16 +74,18 @@ npm i -g dingtalk-design-cli --registry=https://registry.npmmirror.com
 
 ## 测试与验证
 
-仓库内置最小原生钉钉小程序样例（`fixtures/sample-native-miniapp/`）与三层 Vitest 测试套件（核心单测、Worker 隔离测试、MCP 内存与真实 `stdio` 集成测试）：
-
 ```bash
+# 离线全量验证（类型检查 + 编译 + 单元测试 + Worker 隔离 + 11 工具 MCP 协议/stdio 集成测试）
 npm run typecheck
 npm run build
 npm test
+
+# 真实无头 Chrome + minidev Web 模拟器端到端验收（渲染 + 快照 + 点击变 Clicked! + 裁切截屏）
+npm run test:e2e:simulator
 ```
 
 ## 文档
 
 - Phase 1 设计规范：[docs/superpowers/specs/2026-12-31-dingtalk-dev-mcp-phase1-design.md](docs/superpowers/specs/2026-12-31-dingtalk-dev-mcp-phase1-design.md)
-- Phase 1 实施计划：[docs/superpowers/plans/2026-12-31-dingtalk-dev-mcp-phase1.md](docs/superpowers/plans/2026-12-31-dingtalk-dev-mcp-phase1.md)
+- Phase 2 设计规范：[docs/superpowers/specs/2026-12-31-dingtalk-dev-mcp-phase2-design.md](docs/superpowers/specs/2026-12-31-dingtalk-dev-mcp-phase2-design.md)
 - 配套 Skill：[skills/dingtalk-miniprogram-dev/SKILL.md](skills/dingtalk-miniprogram-dev/SKILL.md)

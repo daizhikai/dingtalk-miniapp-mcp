@@ -9,17 +9,19 @@ export function registerLogBridgeTool(server: McpServer, ctx: ToolContext): void
     'ding_log_bridge',
     {
       description:
-        '管理本地运行时日志接收器（默认 127.0.0.1 + X-Bridge-Token）与显式可撤回的 dev 态 .dingtalk-dev-mcp/log-bridge.js 文件',
+        '管理本地运行时日志接收器（默认 127.0.0.1 + X-Bridge-Token）与显式可撤回的 dev 态脚本（.dingtalk-dev-mcp/log-bridge.js 与 .dingtalk-dev-mcp/dd-mock.js）',
       inputSchema: {
         action: z
-          .enum(['start_collector', 'stop_collector', 'status', 'install_file', 'cleanup'])
-          .describe('Log Bridge 操作类型'),
-        projectPath: z.string().optional().describe('install_file / cleanup 时必填；status 可选'),
+          .enum(['start_collector', 'stop_collector', 'status', 'install_file', 'install_dd_mock', 'cleanup'])
+          .describe('Log Bridge / dd-mock 操作类型'),
+        projectPath: z.string().optional().describe('install_file / install_dd_mock / cleanup 时必填；status 可选'),
         host: z.string().optional().describe('start_collector 监听地址，默认 127.0.0.1（真机局域网调试可显式传 0.0.0.0）'),
         port: z.number().int().min(0).max(65535).optional().describe('start_collector 监听端口，默认 0 随机分配'),
+        authCode: z.string().optional().describe('仅 install_dd_mock 有效：自定义 dd.getAuthCode 返回的 mock authCode'),
+        corpId: z.string().optional().describe('仅 install_dd_mock 有效：自定义 dd.corpId / dd.getCorpId 返回值'),
       },
     },
-    async ({ action, projectPath, host, port }) => {
+    async ({ action, projectPath, host, port, authCode, corpId }) => {
       const started = Date.now();
       if (action === 'start_collector') {
         const info = await ctx.logCollector.start({ host, port });
@@ -83,6 +85,19 @@ export function registerLogBridgeTool(server: McpServer, ctx: ToolContext): void
           },
           Date.now() - started,
           [active.sessionToken],
+        );
+      }
+
+      if (action === 'install_dd_mock') {
+        const installed = await ctx.logBridge.installDdMock(cfg.projectPath, { authCode, corpId });
+        return okResult(
+          'ding_log_bridge',
+          {
+            filePath: installed.filePath,
+            integrationSnippet: installed.integrationSnippet,
+            note: '用于本地 Web 模拟器（my=true, dd=false）兼容 dd.* 调用；发版前请务必执行 ding_log_bridge(action: "cleanup") 并移除 app.js 中的引入行',
+          },
+          Date.now() - started,
         );
       }
 

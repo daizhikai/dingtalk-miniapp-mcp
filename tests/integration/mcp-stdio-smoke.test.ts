@@ -32,7 +32,7 @@ describe('MCP stdio smoke test (compiled dist/index.js)', () => {
     await client.connect(transport);
     try {
       const listed = await client.listTools();
-      expect(listed.tools).toHaveLength(8);
+      expect(listed.tools).toHaveLength(11);
 
       const envRes = await client.callTool({
         name: 'ding_env_check',
