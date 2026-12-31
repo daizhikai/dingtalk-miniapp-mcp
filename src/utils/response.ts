@@ -1,4 +1,5 @@
 import type { ErrorCode, ToolEnvelope } from '../types.js';
+import { stripAnsi } from './ansi.js';
 import { redactObject, redactText } from './redact.js';
 
 export type ToolContentBlock =
@@ -60,8 +61,8 @@ export function errorResult(
     ok: false,
     error: {
       code,
-      message: redactText(message, secrets),
-      ...(options.remediation ? { remediation: redactText(options.remediation, secrets) } : {}),
+      message: redactText(stripAnsi(message), secrets),
+      ...(options.remediation ? { remediation: redactText(stripAnsi(options.remediation), secrets) } : {}),
       ...(options.details !== undefined ? { details: redactObject(options.details, secrets) } : {}),
     },
     meta: { tool, durationMs: Math.max(0, Math.round(durationMs)) },

@@ -89,10 +89,13 @@ export function runIsolatedWorkerTask<T = unknown>(
     }, timeoutMs);
 
     attachLineReader(child.stdout, (line) => {
-      logStore.append({ source: logSource, level: 'info', message: line, sessionId }, secrets);
+      const level = /\b(error\[|SyntaxError:|Module build failed|build error)\b/i.test(line) ? 'error' : 'info';
+      logStore.append({ source: logSource, level, message: line, sessionId }, secrets);
     });
     attachLineReader(child.stderr, (line) => {
-      logStore.append({ source: logSource, level: 'warn', message: line, sessionId }, secrets);
+      const isNodeNoise = /ExperimentalWarning:|--trace-warnings|DeprecationWarning:/i.test(line);
+      const level = isNodeNoise ? 'debug' : /\b(error\[|SyntaxError:|Error:|Module build failed)\b/i.test(line) ? 'error' : 'warn';
+      logStore.append({ source: logSource, level, message: line, sessionId }, secrets);
     });
 
     child.on('message', (rawMsg: unknown) => {

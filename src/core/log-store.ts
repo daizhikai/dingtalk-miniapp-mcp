@@ -63,7 +63,11 @@ const CLUSTER_RULES: Array<{
   },
   {
     category: 'compile_syntax',
-    match: (e) => e.source === 'build' || /\b(SyntaxError|AXML|ACSS|compile failed|编译失败)\b/i.test(e.message),
+    match: (e) =>
+      e.source === 'build' ||
+      /error\[Parse\]|Failed to compile|Module build failed|\b(SyntaxError|AXML|ACSS|compile failed|编译失败)\b/i.test(
+        e.message,
+      ),
     suggestion: '根据报错行号检查 AXML/ACSS/JS 语法及 JSON 合法性后重新编译',
   },
   {
