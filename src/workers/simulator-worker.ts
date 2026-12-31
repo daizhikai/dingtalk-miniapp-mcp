@@ -124,45 +124,66 @@ async function resolveActivePageFrame(): Promise<{ frame: FrameInfo; contextId?:
   return { frame, contextId: contextsByFrame.get(frame.id) };
 }
 
-async function getPageFrameOffset(pageName?: string): Promise<{ ox: number; oy: number; clip?: SimulatorRect }> {
-  if (!cdp) return { ox: 0, oy: 0 };
-  const evalRes = await cdp.send<{ result?: { value?: { ox: number; oy: number; clip?: SimulatorRect } } }>(
-    'Runtime.evaluate',
-    {
-      expression: `(() => {
-        const targetName = ${JSON.stringify(pageName ?? '')};
-        function walk(doc, ox, oy) {
-          let fallback = null;
-          for (const ifr of doc.querySelectorAll('iframe')) {
-            const r = ifr.getBoundingClientRect();
-            const isTarget = targetName ? ifr.name === targetName : Boolean(ifr.name && ifr.name.startsWith('/pages/'));
-            if (isTarget) {
-              return { ox: ox + r.left, oy: oy + r.top, clip: { x: ox + r.left, y: oy + r.top, width: r.width, height: r.height } };
-            }
-            try {
-              if (ifr.contentDocument) {
-                const nested = walk(ifr.contentDocument, ox + r.left, oy + r.top);
-                if (nested) return nested;
-              }
-            } catch {}
-            if (!fallback && r.width > 200 && r.height > 300) {
-              fallback = { ox: ox + r.left, oy: oy + r.top, clip: { x: ox + r.left, y: oy + r.top, width: r.width, height: r.height } };
-            }
+async function getPageFrameOffset(
+  pageName?: string,
+): Promise<{ ox: number; oy: number; scaleX: number; scaleY: number; clip?: SimulatorRect }> {
+  if (!cdp) return { ox: 0, oy: 0, scaleX: 1, scaleY: 1 };
+  const evalRes = await cdp.send<{
+    result?: { value?: { ox: number; oy: number; scaleX: number; scaleY: number; clip?: SimulatorRect } };
+  }>('Runtime.evaluate', {
+    expression: `(() => {
+      const targetName = ${JSON.stringify(pageName ?? '')};
+      function walk(doc, ox, oy, sx, sy) {
+        let fallback = null;
+        for (const ifr of doc.querySelectorAll('iframe')) {
+          const r = ifr.getBoundingClientRect();
+          const iw = ifr.offsetWidth || r.width || 1;
+          const ih = ifr.offsetHeight || r.height || 1;
+          const nextOx = ox + r.left * sx;
+          const nextOy = oy + r.top * sy;
+          const nextW = r.width * sx;
+          const nextH = r.height * sy;
+          const nextSx = nextW / iw;
+          const nextSy = nextH / ih;
+          const isTarget = targetName ? ifr.name === targetName : Boolean(ifr.name && ifr.name.startsWith('/pages/'));
+          if (isTarget) {
+            return {
+              ox: nextOx,
+              oy: nextOy,
+              scaleX: nextSx,
+              scaleY: nextSy,
+              clip: { x: nextOx, y: nextOy, width: nextW, height: nextH }
+            };
           }
-          return fallback;
+          try {
+            if (ifr.contentDocument) {
+              const nested = walk(ifr.contentDocument, nextOx, nextOy, nextSx, nextSy);
+              if (nested) return nested;
+            }
+          } catch {}
+          if (!fallback && nextW > 200 && nextH > 300) {
+            fallback = {
+              ox: nextOx,
+              oy: nextOy,
+              scaleX: nextSx,
+              scaleY: nextSy,
+              clip: { x: nextOx, y: nextOy, width: nextW, height: nextH }
+            };
+          }
         }
-        return walk(document, 0, 0) || { ox: 0, oy: 0 };
-      })()`,
-      returnByValue: true,
-    },
-  );
-  return evalRes.result?.value ?? { ox: 0, oy: 0 };
+        return fallback;
+      }
+      return walk(document, 0, 0, 1, 1) || { ox: 0, oy: 0, scaleX: 1, scaleY: 1 };
+    })()`,
+    returnByValue: true,
+  });
+  return evalRes.result?.value ?? { ox: 0, oy: 0, scaleX: 1, scaleY: 1 };
 }
 
 async function captureSnapshot(maxElements = 80, includeAxTree = true): Promise<SimulatorSnapshot> {
   if (!cdp) throw new Error('Simulator is not running');
   const { frame, contextId } = await resolveActivePageFrame();
-  const { ox, oy } = await getPageFrameOffset(frame.name);
+  const { ox, oy, scaleX, scaleY } = await getPageFrameOffset(frame.name);
 
   const evalRes = await cdp.send<{
     result?: { value?: { textContent: string; elements: SimulatorElement[] } };
@@ -171,6 +192,8 @@ async function captureSnapshot(maxElements = 80, includeAxTree = true): Promise<
     expression: `(() => {
       const OX = ${ox};
       const OY = ${oy};
+      const SX = ${scaleX};
+      const SY = ${scaleY};
       const MAX = ${Math.min(Math.max(maxElements, 1), 300)};
       const root = document.getElementById('__react-content') || document.body;
       const textContent = (root ? root.innerText : '').trim().slice(0, 4000);
@@ -233,10 +256,10 @@ async function captureSnapshot(maxElements = 80, includeAxTree = true): Promise<
           className: typeof el.className === 'string' && el.className.trim() ? el.className.trim() : undefined,
           selector: buildSelector(el),
           rect: {
-            x: Math.round((OX + r.left) * 100) / 100,
-            y: Math.round((OY + r.top) * 100) / 100,
-            width: Math.round(r.width * 100) / 100,
-            height: Math.round(r.height * 100) / 100,
+            x: Math.round((OX + r.left * SX) * 100) / 100,
+            y: Math.round((OY + r.top * SY) * 100) / 100,
+            width: Math.round(r.width * SX * 100) / 100,
+            height: Math.round(r.height * SY * 100) / 100,
           },
         });
       }
@@ -286,7 +309,7 @@ async function resolveElementForInteraction(opts: {
 
   if (!cdp) return undefined;
   const { frame, contextId } = await resolveActivePageFrame();
-  const { ox, oy } = await getPageFrameOffset(frame.name);
+  const { ox, oy, scaleX, scaleY } = await getPageFrameOffset(frame.name);
 
   if (opts.selector) {
     const res = await cdp.send<{ result?: { value?: SimulatorElement | null } }>('Runtime.evaluate', {
@@ -312,10 +335,10 @@ async function resolveElementForInteraction(opts: {
           id: el.id || undefined,
           selector: sel,
           rect: {
-            x: Math.round((${ox} + r.left) * 100) / 100,
-            y: Math.round((${oy} + r.top) * 100) / 100,
-            width: Math.round(r.width * 100) / 100,
-            height: Math.round(r.height * 100) / 100,
+            x: Math.round((${ox} + r.left * ${scaleX}) * 100) / 100,
+            y: Math.round((${oy} + r.top * ${scaleY}) * 100) / 100,
+            width: Math.round(r.width * ${scaleX} * 100) / 100,
+            height: Math.round(r.height * ${scaleY} * 100) / 100,
           },
         };
       })()`,
