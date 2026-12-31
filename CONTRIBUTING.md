@@ -1,4 +1,4 @@
-# 贡献指南
+# Contributing / 贡献指南
 
 ## 开发
 
@@ -19,3 +19,14 @@ npm run test:e2e:simulator   # 需本机 Chrome，会启动真实无头模拟器
 ## 提交 Issue
 
 请附：Node 版本、操作系统、`ding_env_check` 输出（已脱敏）、复现步骤。
+
+---
+
+## English summary
+
+- Setup: `npm install && npm run typecheck && npm run build && npm test`; `npm run test:e2e:simulator` needs local Chrome.
+- Keep the MCP surface small: prefer adding an `action` to an existing tool, and update `skills/dingtalk-miniprogram-dev/SKILL.md` accordingly.
+- Load external SDKs (`minidev`, etc.) only inside subprocess workers in `src/workers/`; never write non-JSON-RPC output to stdout.
+- Redact tokens/secrets via `src/utils/redact.ts`. Add Vitest cases for new behavior.
+- Never commit credentials, `ding.config.json`, or business project code.
+- Issues: include Node version, OS, redacted `ding_env_check` output, and repro steps.
