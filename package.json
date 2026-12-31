@@ -48,6 +48,6 @@
   ],
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/<your-org>/dingtalk-miniapp-mcp.git"
+    "url": "git+https://github.com/daizhikai/dingtalk-miniapp-mcp.git"
   }
 }
