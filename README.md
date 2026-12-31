@@ -94,7 +94,8 @@ npm run test:e2e:simulator   # real headless Chrome + minidev simulator
 - Phase 1 design: [docs/design/2026-12-31-dingtalk-miniapp-mcp-phase1-design.md](docs/design/2026-12-31-dingtalk-miniapp-mcp-phase1-design.md)
 - Phase 2 design: [docs/design/2026-12-31-dingtalk-miniapp-mcp-phase2-design.md](docs/design/2026-12-31-dingtalk-miniapp-mcp-phase2-design.md)
 - Implementation plans (history): [docs/plans/](docs/plans/)
-- Skill: [skills/dingtalk-miniprogram-dev/SKILL.md](skills/dingtalk-miniprogram-dev/SKILL.md)
+- Architecture overview: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)
+- Skill: [SKILL.md (zh)](skills/dingtalk-miniprogram-dev/SKILL.md) / [SKILL.en.md](skills/dingtalk-miniprogram-dev/SKILL.en.md)
 
 ## Contributing & License
 

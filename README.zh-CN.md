@@ -105,7 +105,8 @@ npm run test:e2e:simulator
 
 - Phase 1 设计规范：[docs/design/2026-12-31-dingtalk-miniapp-mcp-phase1-design.md](docs/design/2026-12-31-dingtalk-miniapp-mcp-phase1-design.md)
 - Phase 2 设计规范：[docs/design/2026-12-31-dingtalk-miniapp-mcp-phase2-design.md](docs/design/2026-12-31-dingtalk-miniapp-mcp-phase2-design.md)
-- 配套 Skill：[skills/dingtalk-miniprogram-dev/SKILL.md](skills/dingtalk-miniprogram-dev/SKILL.md)
+- 配套 Skill：[SKILL.md](skills/dingtalk-miniprogram-dev/SKILL.md) / [英文版 SKILL.en.md](skills/dingtalk-miniprogram-dev/SKILL.en.md)
+- 架构概览（英文）：[docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)
 - 实现计划（历史记录）：[docs/plans/](docs/plans/)
 
 ## 参与贡献与许可
