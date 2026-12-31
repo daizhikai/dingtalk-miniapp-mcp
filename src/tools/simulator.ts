@@ -11,7 +11,7 @@ export function registerSimulatorTool(server: McpServer, ctx: ToolContext): void
     'ding_simulator',
     {
       description:
-        '管理无头 Web 模拟器会话（minidev devWebSimulator + 本地无头 Chrome CDP）：支持 start / stop / status / reload / screenshot / wait_for / wait_hidden / navigate / back / get_route / get_pages / set_device / get_device / reset_device / batch_screenshot（默认裁切纯手机视口并返回图像块与文件路径），运行期间自动采集页面控制台与异常日志',
+        '管理无头 Web 模拟器会话（minidev devWebSimulator + 本地无头 Chrome CDP）：支持 start / stop / status / reload / screenshot / update_baseline / wait_update / wait_for / wait_hidden / navigate / back / get_route / get_pages / set_device / get_device / reset_device / batch_screenshot（默认裁切纯手机视口并返回图像块与文件路径），运行期间自动采集页面控制台与异常日志',
       inputSchema: {
         action: z
           .enum([
@@ -20,6 +20,8 @@ export function registerSimulatorTool(server: McpServer, ctx: ToolContext): void
             'status',
             'reload',
             'screenshot',
+            'update_baseline',
+            'wait_update',
             'wait_for',
             'wait_hidden',
             'navigate',
@@ -40,6 +42,29 @@ export function registerSimulatorTool(server: McpServer, ctx: ToolContext): void
           .optional()
           .describe('batch_screenshot 逐项返回 PNG 文件路径及尺寸，完成后尝试恢复原设备'),
         outputDir: z.string().min(1).optional(),
+        baseline: z.string().uuid().optional().describe('wait_update uses the ID from update_baseline'),
+        verify: z
+          .object({
+            text: z.string().trim().min(1).max(1024).optional(),
+            selector: z.string().trim().min(1).max(512).optional(),
+            hidden: z.boolean().optional(),
+            value: z.string().max(1024).optional(),
+            style: z
+              .object({
+                property: z.string().regex(/^[a-z-]{1,64}$/),
+                equals: z.string().trim().min(1).max(256),
+              })
+              .strict()
+              .optional(),
+          })
+          .strict()
+          .refine(
+            (v) =>
+              Boolean(v.text || v.selector) &&
+              (!(v.style || v.value !== undefined) || Boolean(v.selector && !v.hidden)),
+          )
+          .optional()
+          .describe('Only for update_baseline. Verify a transition after the next build.'),
         wait: waitSchema.optional(),
         route: z.string().min(1).optional(),
         selector: z.string().min(1).optional(),
@@ -59,25 +84,65 @@ export function registerSimulatorTool(server: McpServer, ctx: ToolContext): void
         timeoutMs: z.number().int().positive().optional().describe('启动或页面操作的超时毫秒数'),
       },
     },
-    async ({
-      action,
-      device,
-      devices,
-      outputDir,
-      wait,
-      route,
-      selector,
-      text,
-      projectPath,
-      page,
-      pageQuery,
-      chromePath,
-      clipMode,
-      fullFrame,
-      savePath,
-      timeoutMs,
-    }) =>
-      ctx.serialize(async () => {
+    async (
+      {
+        action,
+        baseline,
+        verify,
+        device,
+        devices,
+        outputDir,
+        wait,
+        route,
+        selector,
+        text,
+        projectPath,
+        page,
+        pageQuery,
+        chromePath,
+        clipMode,
+        fullFrame,
+        savePath,
+        timeoutMs,
+      },
+      extra,
+    ) => {
+      if (action === 'update_baseline' || action === 'wait_update') {
+        if (
+          !ctx.simulator.control ||
+          (action === 'wait_update' ? !baseline || verify : baseline) ||
+          wait ||
+          text ||
+          route ||
+          selector
+        )
+          return errorResult(
+            'ding_simulator',
+            'INVALID_INPUT',
+            'Set verify on update_baseline, then pass baseline to wait_update',
+            0,
+          );
+        const started = Date.now();
+        const res = await ctx.simulator.control(
+          action,
+          {
+            baseline,
+            verify,
+            wait: { timeoutMs: Math.min(timeoutMs ?? 10000, 60000) },
+          },
+          extra.signal,
+        );
+        return res.ok
+          ? okResult('ding_simulator', res.data, Date.now() - started)
+          : errorResult(
+              'ding_simulator',
+              res.errorCode ?? 'SDK_ERROR',
+              'Update check did not complete',
+              Date.now() - started,
+              { details: res.data },
+            );
+      }
+      return ctx.serialize(async () => {
         const started = Date.now();
         if ((action === 'set_device' && !device) || (action === 'batch_screenshot' && !devices))
           return errorResult('ding_simulator', 'INVALID_INPUT', 'Missing device or devices', 0);
@@ -231,6 +296,7 @@ export function registerSimulatorTool(server: McpServer, ctx: ToolContext): void
         }
 
         return okResult('ding_simulator', res.data, Date.now() - started);
-      }),
+      });
+    },
   );
 }

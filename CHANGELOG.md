@@ -1,6 +1,14 @@
 # Changelog / 更新日志
 
-## 0.3.0 — Unreleased / 待发布
+## 0.3.1 — Unreleased / 待发布
+
+- Added `ding_simulator(update_baseline / wait_update)` and session-local build progress to distinguish SDK events, document changes and verified visible results. Existing 14 tools and default refresh behavior remain. A hot patch event alone cannot confirm rendering or preserve state.
+- 新增 `ding_simulator(update_baseline / wait_update)` 和会话内构建进度，分开报告 SDK 事件、文档变化与可见结果验证。保留原有 14 个工具和默认刷新行为，热补丁事件本身不代表页面生效或状态保留。
+
+- Fixed overflow and inset clipping, uncertain masks, cancelled waits consuming baselines, ambiguous build sequences and unrelated frame reloads. Unmatched build streams require a session restart. Clean up simulator helpers and isolate temporary Chrome keychain use on macOS.
+- 修复 overflow、inset 和不确定蒙版误判、取消后基线被消耗、构建交错和无关重载误归因。无法配对的构建事件要求重启会话。回收模拟器子进程，隔离 macOS 临时 Chrome 钥匙串访问。
+
+## 0.3.0
 
 ### English
 

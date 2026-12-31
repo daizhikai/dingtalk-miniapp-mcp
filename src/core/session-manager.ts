@@ -7,6 +7,7 @@ export interface SessionInfo {
   projectPath: string;
   startedAt: string;
   status: 'running' | 'stopped' | 'error';
+  update?: import('./build-progress.js').BuildStatus;
   lastBuildStatus: string;
 }
 
@@ -66,6 +67,7 @@ export class SessionManager {
       startedAt: handle.startedAt,
       status: st.status,
       lastBuildStatus: st.lastBuildStatus,
+      update: st.update,
     };
   }
 }

@@ -90,6 +90,7 @@ export interface SimulatorRect {
 }
 
 export interface SimulatorElement {
+  uncertainClip?: boolean;
   ref: string;
   role: string;
   tag: string;
@@ -123,6 +124,7 @@ export interface WaitCondition {
   timeoutMs?: number;
 }
 export interface SimulatorStatus {
+  update?: import('./core/build-progress.js').BuildStatus;
   device?: MeasuredDevice;
   sessionId?: string;
   buildPhase?: 'compiling' | 'done' | 'error';

@@ -1,6 +1,6 @@
 {
   "name": "dingtalk-miniapp-mcp",
-  "version": "0.3.0",
+  "version": "0.3.1",
   "description": "Local stdio MCP Server and Skill for native DingTalk Mini Program development (static analysis, build, headless simulator automation, preview/upload)",
   "type": "module",
   "main": "dist/index.js",

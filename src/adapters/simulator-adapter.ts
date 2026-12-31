@@ -51,6 +51,8 @@ export class IsolatedSimulatorAdapter implements SimulatorAdapter {
     const child = fork(WORKER_PATH, [], {
       stdio: ['ignore', 'pipe', 'pipe', 'ipc'],
       execArgv: [],
+      // A private POSIX group bounds cleanup even if the worker itself crashes.
+      detached: process.platform !== 'win32',
     });
 
     const pipeLines = (stream: NodeJS.ReadableStream | null, level: 'info' | 'warn') => {
@@ -102,7 +104,11 @@ export class IsolatedSimulatorAdapter implements SimulatorAdapter {
         const req = this.pending.get(msg.id)!;
         this.pending.delete(msg.id);
         clearTimeout(req.timer);
-        if (msg.ok && msg.data && typeof msg.data === 'object' && 'running' in msg.data)
+        if (
+          msg.data &&
+          typeof msg.data === 'object' &&
+          ('running' in msg.data || 'contentVerified' in msg.data)
+        )
           Object.assign(msg.data, { sessionId });
         req.resolve({
           ok: msg.ok,
@@ -115,6 +121,19 @@ export class IsolatedSimulatorAdapter implements SimulatorAdapter {
     });
 
     child.on('exit', (code) => {
+      if (process.platform !== 'win32' && child.pid && child.pid > 1) {
+        try {
+          process.kill(-child.pid, 'SIGKILL');
+        } catch (error) {
+          if ((error as NodeJS.ErrnoException).code !== 'ESRCH')
+            this.logStore.append({
+              source: 'runtime',
+              level: 'warn',
+              sessionId,
+              message: 'Simulator group cleanup failed',
+            });
+        }
+      }
       if (this.child !== child) return;
       this.child = undefined;
       this.cachedStatus = { running: false };
@@ -137,10 +156,21 @@ export class IsolatedSimulatorAdapter implements SimulatorAdapter {
     command: string,
     payload: Record<string, unknown>,
     timeoutMs = 30_000,
+    signal?: AbortSignal,
   ): Promise<SimulatorActionResult<T>> {
     const child = this.ensureWorker();
     const id = crypto.randomUUID();
-    return new Promise<SimulatorActionResult<T>>((resolve) => {
+    return new Promise<SimulatorActionResult<T>>((finish) => {
+      const resolve = (result: SimulatorActionResult<T>) => {
+        signal?.removeEventListener('abort', cancel);
+        finish(result);
+      };
+      const cancel = () => {
+        if (!this.pending.delete(id)) return;
+        clearTimeout(timer);
+        if (child.connected) child.send({ type: 'cancel', id }, () => {});
+        resolve({ ok: false, errorCode: 'SDK_ERROR', errorMessage: 'Cancelled' });
+      };
       const timer = setTimeout(() => {
         this.pending.delete(id);
         void this.stop().then(() =>
@@ -153,9 +183,15 @@ export class IsolatedSimulatorAdapter implements SimulatorAdapter {
       }, timeoutMs);
 
       this.pending.set(id, {
-        resolve: (res) => resolve(res as SimulatorActionResult<T>),
+        resolve: (res) => {
+          if (command === 'wait_update' && res.ok && child.connected)
+            child.send({ type: 'accepted', id }, () => {});
+          resolve(res as SimulatorActionResult<T>);
+        },
         timer,
       });
+      if (signal?.aborted) return cancel();
+      signal?.addEventListener('abort', cancel, { once: true });
       child.send({ id, command, payload }, (err) => {
         if (!err || !this.pending.delete(id)) return;
         clearTimeout(timer);
@@ -196,9 +232,9 @@ export class IsolatedSimulatorAdapter implements SimulatorAdapter {
     if (child.connected) child.send({ type: 'shutdown' });
     await new Promise<void>((resolve) => {
       const force = setTimeout(() => {
-        if (child.exitCode === null) child.kill('SIGKILL');
-        resolve();
-      }, 3000);
+        if (child.exitCode === null && !child.signalCode) child.kill('SIGKILL');
+        setTimeout(resolve, 500).unref();
+      }, 4000);
       child.once('exit', () => {
         clearTimeout(force);
         resolve();
@@ -208,7 +244,11 @@ export class IsolatedSimulatorAdapter implements SimulatorAdapter {
     return { ok: true, data: { stopped: true } };
   }
 
-  async control(command: string, payload: Record<string, unknown>): Promise<SimulatorActionResult> {
+  async control(
+    command: string,
+    payload: Record<string, unknown>,
+    signal?: AbortSignal,
+  ): Promise<SimulatorActionResult> {
     if (!this.status().running)
       return { ok: false, errorCode: 'SIMULATOR_NOT_RUNNING', errorMessage: 'Start simulator first' };
     const wait = payload.wait as { timeoutMs?: number };
@@ -219,6 +259,7 @@ export class IsolatedSimulatorAdapter implements SimulatorAdapter {
         ? 30000 + payload.devices.length * (20000 + (wait?.timeoutMs ?? 10000))
         : (command === 'set_device' || command === 'reset_device' ? 35000 : 20000) +
             (wait?.timeoutMs ?? 10000),
+      signal,
     );
     if (res.ok && command === 'status') this.cachedStatus = res.data as SimulatorStatus;
     return res;

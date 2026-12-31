@@ -5,7 +5,7 @@ description: 原生钉钉小程序（AXML/ACSS/JS/JSON）本地开发、静态�
 
 # 原生钉钉小程序开发与调试 SOP（配合 `dingtalk-miniapp-mcp`）
 
-配套服务版本为 v0.3.0。升级后请确认 MCP 初始化返回 0.3.0，工具清单共 14 项。模拟器操作使用 Node 22+ 和本机 Chrome 或 Chromium。
+配套服务版本为 v0.3.1。升级后请确认 MCP 初始化返回 0.3.1，工具清单共 14 项。模拟器操作使用 Node 22+ 和本机 Chrome 或 Chromium。
 
 本 Skill 与 `dingtalk-miniapp-mcp`（瘦 MCP Server）配套使用，固化标准调用顺序、参数速查、排错策略与能力边界。
 
@@ -20,7 +20,7 @@ description: 原生钉钉小程序（AXML/ACSS/JS/JSON）本地开发、静态�
 | `ding_project_open` | 唤起统一版「小程序开发者工具」打开项目 | `projectPath`, `projectType?` (默认 `dingtalk-biz`), `lite?`, `appPath?` |
 | `ding_compile` | 隔离子进程执行 `minidev build`，返回结构化构建结果 | `projectPath`, `output?`, `minify?`, `timeoutMs?` |
 | `ding_dev_server` | 管理 `minidev dev` 热更新会话并持续采集构建日志 | `action: start \| stop \| status`, `projectPath?` |
-| `ding_simulator` | 管理无头 Web 模拟器（`minidev.devWebSimulator` + Chrome CDP），支持启停、刷新与截屏（默认 `clipMode: "phone"` 含顶栏导航+页面+底栏 TabBar，支持 `"page"` / `"full"`） | `action: start \| stop \| status \| reload \| screenshot \| navigate \| back \| get_route \| get_pages \| wait_for \| wait_hidden \| get_device \| set_device \| reset_device \| batch_screenshot`, `projectPath?`, `page?`, `pageQuery?`, `clipMode?`, `savePath?` |
+| `ding_simulator` | 管理无头 Web 模拟器（`minidev.devWebSimulator` + Chrome CDP），支持启停、刷新与截屏（默认 `clipMode: "phone"` 含顶栏导航+页面+底栏 TabBar，支持 `"page"` / `"full"`） | `action: start \| stop \| status \| reload \| screenshot \| navigate \| back \| get_route \| get_pages \| update_baseline \| wait_update \| wait_for \| wait_hidden \| get_device \| set_device \| reset_device \| batch_screenshot`, `projectPath?`, `page?`, `pageQuery?`, `clipMode?`, `savePath?` |
 | `ding_snapshot` | 提取当前 Web 模拟器小程序页面的语义快照（路由、可见文本、带 `ref` 编号的可交互元素、`axTree`） | `maxElements?`, `includeAxTree?` |
 | `ding_interact` | 在 Web 模拟器中执行真实触控点击（`tap`）、输入（`input`）、清空（`clear`）与滚动（`scroll`），默认返回最新快照 | `action: tap \| input \| clear \| scroll \| long_press \| swipe \| drag \| pull_refresh \| load_more \| key \| hide_keyboard`, `ref?` / `selector?` / `text?`, `value?`, `deltaY?`, `waitAfterMs?`, `returnSnapshot?` |
 | `ding_scenario` | 校验并执行多步本地场景，等待断言并生成 HTML/JSON 报告 | `action: validate \| run`, `steps`, `projectPath?`, `sessionId?`, `screenshots?` |
@@ -55,7 +55,7 @@ ding_scenario({ action: "run", projectPath: "./fixtures/sample-native-miniapp", 
 
 ### 断言与恢复边界
 
-- 快照文本、定位、等待和断言均排除隐藏或完全透明祖先下的文字，不能判定所有遮挡或裁切效果。Chrome 已连接但页面尚未出现时，可用 `ding_simulator({action:"screenshot",clipMode:"full"})` 或 `fullFrame:true` 诊断，手机与页面裁切仍要求活动页面。
+- 快照文本、定位、等待和断言均排除隐藏或完全透明祖先下的文字，文字、元素及计算样式检查排除被视口或 overflow 容器完全裁掉的内容，部分相交仍算可见，支持像素和百分比矩形 `clip-path: inset()`。快照用 `uncertainClip:true` 标注浏览器命中但裁剪范围不确定的候选，点击前复核中心命中。目标本身的裁剪无法判定时，出现和消失验证均可能返回 `uncertain_clip`，其他明确可见的文字仍可匹配。遮挡判断仍有局限。Chrome 已连接但页面尚未出现时，可用 `ding_simulator({action:"screenshot",clipMode:"full"})` 或 `fullFrame:true` 诊断，手机与页面裁切仍要求活动页面。
 - 日志断言的 `keyword` 只能精确匹配保留的诊断类别，如 `TypeError`。任意业务原文即使指定 `count:0` 也会被拒绝。省略关键词可统计该级别全部记录。Mock 断言支持 `success`、`failure`、`denied`、`cancel`、`forwarded`、`unsupported` 和 `unavailable`，例如用 `{kind:"mock",api:"request",outcome:"unsupported",count:1}` 确认严格模式阻断。
 - 借用会话改动 Mock 后，分别核对配置清理和 `mock storage`。`restored` 表示恢复了运行时检查点，`reseeded` 表示上下文丢失后仅恢复配置中的初始值，`detached` 表示移除了临时注入。预加载将引用插入 JS 指令序言之后，无法安全识别时拒写。若无法检查残留，即使显式允许残留也会以 `BRIDGE_CHECK_FAILED` 阻止上传，请先核对文件类型和读取权限。
 
@@ -160,6 +160,22 @@ ding_simulator({ action: "stop" })
 - 原样使用最新快照的版本化 `ref`。遇到 `STALE_REF` 重新取快照，`AMBIGUOUS_ELEMENT` 时用候选的父容器或实际 DOM 属性缩小范围，`NOT_ACTIONABLE` 时检查遮挡与禁用状态。属性值精确匹配，类名建议用 CSS。定位会自动滚动。
 - 同项目无额外入口或浏览器参数的重复启动复用会话。`ding_dev_server(start)` 也可复用模拟器构建，所有者为模拟器，由 `ding_simulator(stop)` 释放。若已启动独立开发服务，跨进程无法直接移交构建对象，需要显式停止独立服务后再启动模拟器。
 - 查看 `buildPhase`、`compiledAt`、`rebuiltAt` 和 `hmrAt`，最后一项仅在 SDK 报告 hmr-done 时出现。用页面条件确认新内容。导航和页面栈读取依赖 minidev 的本地 rw_host 调试接口，版本不支持时可通过页面点击导航。Chrome/CDP 断开后重新调用 start，页面状态不会恢复。
+
+### 验证下一轮保存（0.3.1 本地待发布）
+
+在目标页面先记录尚未满足的预期，再保存文件。第二次调用传入第一次返回的 `data.baseline`。
+
+```js
+const before = await ding_simulator({action:"update_baseline", verify:{text:"Version B"}})
+// 现在保存 AXML，将文字改为 Version B
+await ding_simulator({action:"wait_update", baseline:before.data.baseline, timeoutMs:10000})
+```
+
+- `status.update` 按会话提供构建序号、阶段、模式、毫秒时间及文档变化。独立 `ding_dev_server(status)` 的 `sessions[].update` 只反映构建。SDK 可能合并保存，序号按观测到的构建轮次递增。没有事件时不能判断是否写盘。`patch` 和 `hmrAt` 都不能证明页面生效或状态保留。
+- `verify` 可指定同一可见元素的 `selector`、`text` 或加 `hidden:true` 检查消失。唯一选择器可配 `value`（输入值或渲染文字），或 `style:{property:"background-color",equals:"rgb(34, 68, 102)"}`。JS 变更可先等无预期基线完成，再点击并用保存前另取的结果基线检查。只用合成非敏感值。
+- 等待默认 10 秒，上限 60 秒。只有等待结果 `contentVerified:true` 表示本轮后两次匹配新预期，不能证明因果。省略预期只等构建和页面观测，返回 `not_checked`。普通重编译须见新文档，热补丁允许同文档。错误看 `error.details.reason`，包括无更新、原已满足、更新被覆盖及预期未达。等待成功后基线即失效，每会话最多 32 个基线、有效 5 分钟，导航、重载、重启或新一轮覆盖后重新取基线。更新后重取快照。
+- 取消进行中的 MCP 等待会释放该请求。若其他等待未成功，原基线在有效期内可重试。重建来源不明（`unrelated_document`）时重新取基线。minidev 无构建 ID，仅同一构建子进程的 `STARTING` 和 `COMPILING` 配对时才合并重复通知（`sdk-pair`）。事件交错、重复开始缺少配对证据或多余终态导致 `restartRequired:true`（`restart_required`）时，先对构建所属的模拟器或独立开发服务执行 `stop` 和 `start`，再取新基线。仅重载或重取基线不能恢复。普通重编译验证要求短时间内观察到 Lyra 销毁引擎和新建页面帧。编译失败后先用无预期基线检查恢复。模拟器自建的 macOS Chrome 使用临时目录和 `--use-mock-keychain`，停止时一并回收自建 Lyra。
+
 
 ## 二、标准执行顺序（SOP）
 

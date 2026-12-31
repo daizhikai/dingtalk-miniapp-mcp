@@ -1,3 +1,8 @@
+import { AsyncLocalStorage } from 'node:async_hooks';
+
+// Independent page probes may share one socket with interactive commands.
+export const cdpCancellation = new AsyncLocalStorage<AbortSignal>();
+
 export interface CdpSocketLike {
   send(data: string): void;
   close(): void;
@@ -102,16 +107,31 @@ export class CdpClient {
       timeoutMs = Math.min(timeoutMs, this.deadline - Date.now());
       if (timeoutMs <= 0) throw Error('Page wait deadline reached');
     }
+    const signal = cdpCancellation.getStore();
+    signal?.throwIfAborted();
     const id = this.nextId++;
     return new Promise<T>((resolve, reject) => {
+      const cancel = () => {
+        if (!this.pending.delete(id)) return;
+        clearTimeout(timer);
+        reject(Error('Cancelled'));
+      };
+      signal?.addEventListener('abort', cancel, { once: true });
       const timer = setTimeout(() => {
+        signal?.removeEventListener('abort', cancel);
         this.pending.delete(id);
         reject(new Error(`CDP command "${method}" timed out after ${timeoutMs}ms`));
       }, timeoutMs);
 
       this.pending.set(id, {
-        resolve: (val) => resolve(val as T),
-        reject,
+        resolve: (val) => {
+          signal?.removeEventListener('abort', cancel);
+          resolve(val as T);
+        },
+        reject: (err) => {
+          signal?.removeEventListener('abort', cancel);
+          reject(err);
+        },
         timer,
       });
 

@@ -1,3 +1,5 @@
+import { observeCompileStages } from '../core/build-progress.js';
+import { UpdateWatch, type Expectation } from './update-watch.js';
 import { gesture, inside } from './touch.js';
 import type { SimulatorInteractOptions } from '../adapters/types.js';
 import { resolveDevice, type Device, type DeviceInput } from '../core/device.js';
@@ -11,12 +13,13 @@ import { randomUUID } from 'node:crypto';
 import { locate, pageVisible, renderedContent } from './page-dom.js';
 import { observeConsole, runtimePages, stopRuntime, setEndpoint } from './mini-runtime.js';
 import type { ErrorCode, WaitCondition } from '../types.js';
+import { channel } from 'node:diagnostics_channel';
 import { spawn, type ChildProcess } from 'node:child_process';
 import fs from 'node:fs/promises';
 import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
-import { CdpClient } from '../core/cdp-client.js';
+import { CdpClient, cdpCancellation } from '../core/cdp-client.js';
 import { findChromeExecutable } from '../core/chrome-finder.js';
 import type {
   SimulatorElement,
@@ -97,6 +100,8 @@ function httpGetJson<T>(url: string): Promise<T> {
       .on('error', reject);
   });
 }
+
+const compileContinuation = observeCompileStages();
 
 async function loadMinidev(): Promise<{ api?: MinidevApiLike; loadError?: string }> {
   try {
@@ -282,6 +287,7 @@ async function resolveActivePageFrame() {
     });
     if (response.result.value) {
       await measure(contextId);
+      updates.observe(contextId, frame.name);
       return { frame, contextId };
     }
   }
@@ -364,7 +370,7 @@ async function captureSnapshot(
       const SY = ${scaleY};
       const MAX = ${Math.min(Math.max(maxElements, 1), 300)};
       const root = document.getElementById('__react-content') || document.body;
-      const rendered=(${renderedContent.toString()})();
+      const rendered=(${renderedContent.toString()})(false, true);
       const textContent = (root ? rendered.text(root) : '').slice(0, 4000);
       const elements = [];
       const seen = new Set();
@@ -415,6 +421,7 @@ async function captureSnapshot(
         elements.push({
           ref,
           role: inferRole(el),
+          uncertainClip: rendered.uncertain(el) || rendered.uncertainText(el) || undefined,
           tag,
           text: rawText ? rawText.slice(0, 120) : undefined,
           placeholder: el.getAttribute('placeholder') || undefined,
@@ -517,7 +524,9 @@ async function inspect(contextId: number, opts: Record<string, unknown>, checkOn
       checkOnly +
       ',(' +
       renderedContent.toString() +
-      ')())',
+      ')(' +
+      !checkOnly +
+      '))',
     returnByValue: true,
     awaitPromise: true,
   });
@@ -525,6 +534,7 @@ async function inspect(contextId: number, opts: Record<string, unknown>, checkOn
     if (checkOnly && !opts.selector) throw Error('Page context is changing');
     throw new PageError('INVALID_INPUT', {}, 'Invalid locator or page context');
   }
+  if (response.result.value.uncertainClip) throw new Error('uncertain_clip');
   return response.result.value;
 }
 async function resolveElementForInteraction(opts: Record<string, unknown>): Promise<SimulatorElement> {
@@ -609,7 +619,145 @@ async function waitPage(condition: WaitCondition = {}, previous?: number) {
     connection.deadline = undefined;
   }
 }
+const born = new Map<number, number>();
+// Bind the first replacement page to Lyra's worker teardown and a fresh
+// iframe. A context created later (including a same-frame reload) cannot
+// claim a historical build. Do not store socket payloads or URLs.
+function trackReplacement(connection: CdpClient) {
+  const attached = new Set<string>();
+  const candidates = new Map<string, number>();
+  let teardown = -1;
+  let claimed = -1;
+  connection.on('Network.webSocketFrameReceived', ({ response }) => {
+    const raw = (response as { payloadData?: string })?.payloadData;
+    if (!raw || raw.length > 512 || !raw.includes('"Destroy"')) return;
+    try {
+      const msg = JSON.parse(raw);
+      const b = updates.build;
+      if (
+        msg.direction === 'proxy2engine' &&
+        msg.type === 'Destroy' &&
+        msg.response === true &&
+        b.phase === 'done' &&
+        b.mode === 'build' &&
+        b.finished &&
+        Date.now() - b.finished <= 1500
+      )
+        teardown = b.sequence;
+    } catch {
+      /* not a Lyra control message */
+    }
+  });
+  connection.on('Page.frameAttached', ({ frameId }) => {
+    if (typeof frameId === 'string') attached.add(frameId);
+  });
+  connection.on('Page.frameDetached', ({ frameId }) => {
+    attached.delete(String(frameId));
+    candidates.delete(String(frameId));
+  });
+  connection.on('Page.frameNavigated', ({ frame }) => {
+    const { id, name } = frame as FrameInfo;
+    candidates.delete(id);
+    if (!name?.startsWith('/') || !attached.delete(id)) return;
+    const b = updates.build;
+    if (
+      b.phase !== 'done' ||
+      b.mode !== 'build' ||
+      !b.finished ||
+      b.uncertain ||
+      claimed === b.sequence ||
+      Date.now() - b.finished > 2500
+    )
+      return;
+    // Lyra has already destroyed the engine on a failed build. A fresh
+    // frame during repair may only establish readiness, never content.
+    if (teardown !== b.sequence && !(b.recovering && Date.now() - b.finished <= 1500)) return;
+    claimed = b.sequence;
+    candidates.set(id, teardown === b.sequence ? b.sequence : -b.sequence - 1);
+  });
+  return (frameId: string) => {
+    const sequence = candidates.get(frameId);
+    candidates.delete(frameId);
+    return sequence ?? -1;
+  };
+}
+
+const updates = new UpdateWatch(async (expect) => {
+  const { frame, contextId } = await resolveActivePageFrame();
+  const snap = await captureSnapshot(1, false, false);
+  const check = expect ? await inspect(contextId, { ...expect }, true) : undefined;
+  if ((await resolveActivePageFrame()).contextId !== contextId || (expect && check?.count === undefined))
+    throw Error('Page changing');
+  return {
+    context: contextId,
+    born: born.get(contextId) ?? -1,
+    route: frame.name!,
+    ready: Boolean(snap.mounted || snap.textContent || snap.elements.length),
+    ambiguous: Boolean((expect?.style || expect?.value !== undefined) && (check?.count ?? 0) > 1),
+    matched: !expect
+      ? undefined
+      : expect.hidden
+        ? !check?.found
+        : Boolean(
+            check?.found &&
+            (!expect.style || check.styleMatches) &&
+            (expect.value === undefined || check.valueMatches),
+          ),
+  };
+});
+
+const waiting = new Map<string, AbortController>();
+async function waitUpdate(id: string, payload: Record<string, unknown>) {
+  const controller = new AbortController();
+  waiting.set(id, controller);
+  try {
+    return await cdpCancellation.run(controller.signal, () =>
+      updates.wait(
+        String(payload.baseline),
+        (payload.wait as WaitCondition).timeoutMs!,
+        id,
+        controller.signal,
+      ),
+    );
+  } finally {
+    waiting.delete(id);
+    controller.abort();
+  }
+}
+
 async function control(id: string, command: string, payload: Record<string, unknown>) {
+  if (command === 'update_baseline' || command === 'wait_update') {
+    const data =
+      command === 'update_baseline'
+        ? await updates
+            .baseline(payload.verify as Expectation | undefined)
+            .catch((error) => ({
+              reason:
+                error instanceof Error && error.message === 'uncertain_clip'
+                  ? 'uncertain_clip'
+                  : 'invalid_target_or_unavailable_page',
+            }))
+        : await waitUpdate(id, payload);
+    if ('reason' in data && data.reason) {
+      const code =
+        data.reason === 'build_failed'
+          ? 'BUILD_FAILED'
+          : [
+                'build_pending',
+                'no_update',
+                'page_unavailable',
+                'page_not_ready',
+                'old_document',
+                'settling',
+                'expectation_unmet',
+              ].includes(data.reason)
+            ? 'TIMEOUT'
+            : 'INVALID_INPUT';
+      throw new PageError(code, data);
+    }
+    send({ id, type: 'result', ok: true, data });
+    return;
+  }
   if (command === 'observe') {
     const { contextId, frame } = await resolveActivePageFrame();
     const check = await inspect(contextId, payload, true);
@@ -708,6 +856,7 @@ async function control(id: string, command: string, payload: Record<string, unkn
       ok: true,
       data: {
         ...buildState,
+        update: updates.status(!!snap),
         device: snap?.device,
         running: !!cdp,
         ready: !!(snap?.elements.length || snap?.textContent || snap?.mounted),
@@ -729,6 +878,7 @@ async function control(id: string, command: string, payload: Record<string, unkn
     )
       throw new PageError('INVALID_INPUT', {}, 'Expected a local page path');
     previous = (await resolveActivePageFrame()).contextId;
+    if (command !== 'get_pages') updates.navigate();
     const pages = await runtimePages(
       command,
       '/' + normalize(page) + (payload.pageQuery ? '?' + payload.pageQuery : ''),
@@ -745,6 +895,7 @@ async function control(id: string, command: string, payload: Record<string, unkn
     wait.route ??= command === 'navigate' ? page : pages.at(-2);
   }
   if (command === 'reload') {
+    updates.navigate();
     previous = (await resolveActivePageFrame().catch(() => undefined))?.contextId;
     contextsByFrame.clear();
     lastElements = [];
@@ -764,7 +915,36 @@ async function control(id: string, command: string, payload: Record<string, unkn
     },
   });
 }
-async function cleanupResources(): Promise<void> {
+// minidev 2.2.5 returns URLs, not a launcher disposal handle. This process
+// runs a single simulator only. Track the actual children, never names or ports.
+const children = new Set<ChildProcess>();
+channel('child_process').subscribe((message) => {
+  const child = (message as { process: ChildProcess }).process;
+  child.once('spawn', () => {
+    children.add(child);
+    child.once('exit', () => children.delete(child));
+    if (closing) child.kill('SIGTERM');
+  });
+});
+
+async function stopHelpers() {
+  for (const signal of ['SIGTERM', 'SIGKILL'] as const) {
+    for (const child of children) {
+      if (child.exitCode === null && child.signalCode === null) child.kill(signal);
+    }
+    const until = Date.now() + 350;
+    while (children.size && Date.now() < until) await new Promise((r) => setTimeout(r, 20));
+    if (!children.size) break;
+  }
+}
+
+let cleaning: Promise<void> | undefined;
+function cleanupResources() {
+  return (cleaning ??= disposeResources().finally(() => {
+    cleaning = undefined;
+  }));
+}
+async function disposeResources(): Promise<void> {
   lastSnapshot = undefined;
   browserNetwork?.dispose();
   logicNetwork?.dispose();
@@ -797,6 +977,7 @@ async function cleanupResources(): Promise<void> {
     }
     devServer = undefined;
   }
+  await stopHelpers();
   if (chromeProfileDir) {
     await fs.rm(chromeProfileDir, { recursive: true, force: true, maxRetries: 3 }).catch(() => {});
     chromeProfileDir = undefined;
@@ -850,26 +1031,39 @@ async function handleStart(id: string, payload: Record<string, unknown>): Promis
     });
     if (closing) return;
     const build = await minidev.dev({ project: projectPath, hmr: true }, () => {
-      compiled();
+      if (!devServer) compiled();
       resolveDone?.();
     });
     devServer = build.devServer;
-    devServer?.on('compile', () => {
-      buildState.buildPhase = 'compiling';
-      lastElements = [];
-    });
-    devServer?.on('done', () => {
+    for (const event of ['compile', 'hmr-compiling'] as const)
+      devServer?.on(event, () => {
+        updates.event(event, event === 'compile' && compileContinuation());
+        buildState.buildPhase = 'compiling';
+        delete buildState.buildError;
+        lastElements = [];
+      });
+    devServer?.on('done', (result) => {
+      if ((result as { success?: boolean })?.success === false) {
+        updates.event('error');
+        buildState.buildPhase = 'error';
+        buildState.buildError = 'error';
+        lastElements = [];
+        return;
+      }
+      updates.event('done');
       compiled();
       resolveDone?.();
     });
     devServer?.on('hmr-done', () => {
+      updates.event('hmr-done');
       buildState.buildPhase = 'done';
-      buildState.hmrAt = new Date().toISOString();
+      buildState.hmrAt = buildState.compiledAt = new Date().toISOString();
       delete buildState.buildError;
       lastElements = [];
     });
-    for (const event of ['error', 'hmr-error'])
+    for (const event of ['error', 'hmr-error'] as const)
       devServer?.on(event, () => {
+        updates.event(event);
         buildState.buildPhase = 'error';
         buildState.buildError = event;
         lastElements = [];
@@ -893,10 +1087,15 @@ async function handleStart(id: string, payload: Record<string, unknown>): Promis
 
     if (closing) return;
     chromeProfileDir = await fs.mkdtemp(path.join(os.tmpdir(), 'ding-sim-chrome-'));
+    if (closing) {
+      await fs.rm(chromeProfileDir, { recursive: true, force: true });
+      return;
+    }
     chromeProc = spawn(
       chromePath,
       [
         '--headless=new',
+        ...(process.platform === 'darwin' ? ['--use-mock-keychain'] : []),
         '--remote-debugging-port=0',
         `--user-data-dir=${chromeProfileDir}`,
         '--no-first-run',
@@ -952,17 +1151,21 @@ async function handleStart(id: string, payload: Record<string, unknown>): Promis
     };
     cdp.on('disconnected', disconnected);
     chromeProc.once('exit', disconnected);
+    const claim = trackReplacement(connection);
     cdp.on('Runtime.executionContextsCleared', () => {
+      born.clear();
       contextsByFrame.clear();
       lastElements = [];
     });
     cdp.on('Runtime.executionContextDestroyed', (p) => {
+      born.delete(Number(p.executionContextId));
       for (const [k, v] of contextsByFrame) if (v === p.executionContextId) contextsByFrame.delete(k);
     });
     cdp.on('Runtime.executionContextCreated', (p) => {
       const ctx = p.context as
         { id?: number; auxData?: { frameId?: string; isDefault?: boolean } } | undefined;
       if (ctx?.id !== undefined && ctx.auxData?.frameId && ctx.auxData.isDefault) {
+        born.set(ctx.id, claim(ctx.auxData.frameId));
         contextsByFrame.set(ctx.auxData.frameId, ctx.id);
       }
     });
@@ -1045,6 +1248,7 @@ async function handleStart(id: string, payload: Record<string, unknown>): Promis
       projectPath: currentProjectPath,
       simulatorUrl: currentSimulatorUrl,
       ...buildState,
+      update: updates.status(!!initial),
       device: measured,
       ready: !!initial,
       pageRoute: initial?.pageRoute,
@@ -1292,27 +1496,38 @@ let closing = false;
 function shutdown() {
   if (closing) return;
   closing = true;
+  for (const controller of waiting.values()) controller.abort();
   void cleanupResources().finally(() => process.exit(0));
 }
 process.on('disconnect', shutdown);
 process.on('SIGTERM', shutdown);
-process.on('message', (raw: ParentToWorkerMessage | { type: 'endpoint'; url: string }) => {
-  if ('type' in raw) {
-    if (raw.type === 'endpoint') setEndpoint(raw.url);
-    else shutdown();
-    return;
-  }
-  if (closing) return;
-  const { command, id, payload } = raw;
-  const handler =
-    command === 'start'
-      ? handleStart
-      : command === 'snapshot'
-        ? handleSnapshot
-        : command === 'interact'
-          ? handleInteract
-          : command === 'screenshot'
-            ? handleScreenshot
-            : undefined;
-  void (handler ? handler(id, payload) : control(id, command, payload)).catch((err) => fail(id, err));
-});
+process.on(
+  'message',
+  (
+    raw:
+      ParentToWorkerMessage | { type: 'endpoint'; url: string } | { type: 'cancel' | 'accepted'; id: string },
+  ) => {
+    if ('type' in raw) {
+      if (raw.type === 'endpoint') setEndpoint(raw.url);
+      else if (raw.type === 'shutdown') shutdown();
+      else {
+        if (raw.type === 'cancel') waiting.get(raw.id)?.abort();
+        updates.settle(raw.id, raw.type === 'accepted');
+      }
+      return;
+    }
+    if (closing) return;
+    const { command, id, payload } = raw;
+    const handler =
+      command === 'start'
+        ? handleStart
+        : command === 'snapshot'
+          ? handleSnapshot
+          : command === 'interact'
+            ? handleInteract
+            : command === 'screenshot'
+              ? handleScreenshot
+              : undefined;
+    void (handler ? handler(id, payload) : control(id, command, payload)).catch((err) => fail(id, err));
+  },
+);

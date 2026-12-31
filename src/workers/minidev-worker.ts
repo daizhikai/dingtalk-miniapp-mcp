@@ -1,8 +1,11 @@
+import { observeCompileStages } from '../core/build-progress.js';
 import { execFile, spawn, type ChildProcess } from 'node:child_process';
 import { promisify } from 'node:util';
 import type { ParentToWorkerMessage, WorkerToParentMessage } from './protocol.js';
 
 const execFileAsync = promisify(execFile);
+
+const compileContinuation = observeCompileStages();
 
 interface MinidevDevServerLike {
   on(event: string, listener: (...args: unknown[]) => void): void;
@@ -205,19 +208,28 @@ async function handleDevStart(id: string, payload: Record<string, unknown>): Pro
       const devServer = built?.devServer;
       if (devServer) {
         activeDevServer = devServer;
-        devServer.on('compile', () => send({ id, type: 'event', level: 'info', message: '[minidev dev] compile started' }));
-        devServer.on('done', (res: unknown) =>
-          send({ id, type: 'event', level: 'info', message: `[minidev dev] compile done: ${JSON.stringify(res)}` }),
-        );
-        devServer.on('hmr-done', () => send({ id, type: 'event', level: 'info', message: '[minidev dev] hmr done' }));
-        devServer.on('error', (err: unknown) => {
-          const msg = err && typeof err === 'object' && 'message' in err ? String((err as { message: unknown }).message) : String(err);
-          send({ id, type: 'event', level: 'error', message: `[minidev dev] error: ${msg}` });
-        });
-        devServer.on('hmr-error', (err: unknown) => {
-          const msg = err && typeof err === 'object' && 'message' in err ? String((err as { message: unknown }).message) : String(err);
-          send({ id, type: 'event', level: 'error', message: `[minidev dev] hmr-error: ${msg}` });
-        });
+        for (const event of ['compile', 'hmr-compiling', 'done', 'hmr-done', 'error', 'hmr-error'] as const) {
+          devServer.on(event, (result) => {
+            const buildEvent = event === 'done' && (result as { success?: boolean })?.success === false
+              ? 'error' : event;
+            const labels: Record<typeof event, string> = {
+              compile: 'compile started',
+              'hmr-compiling': 'hmr started',
+              done: 'compile done',
+              'hmr-done': 'hmr done',
+              error: 'error',
+              'hmr-error': 'hmr-error',
+            };
+            send({
+              id,
+              type: 'event',
+              buildEvent,
+              compileContinuation: event === 'compile' && compileContinuation(),
+              level: buildEvent.endsWith('error') ? 'error' : 'info',
+              message: '[minidev dev] ' + labels[buildEvent],
+            });
+          });
+        }
         devServer.on('log', (data: unknown) => {
           const line = String(data ?? '').trim();
           if (line) send({ id, type: 'event', level: 'info', message: line });

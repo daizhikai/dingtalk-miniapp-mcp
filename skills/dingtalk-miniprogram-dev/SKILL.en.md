@@ -5,7 +5,7 @@ description: English edition of the SOP for native DingTalk Mini Programs (AXML/
 
 # Native DingTalk Mini Program SOP (with `dingtalk-miniapp-mcp`)
 
-For server v0.3.0, check that MCP initialization reports 0.3.0 and lists 14 tools. Use Node 22+ with local Chrome or Chromium for simulator operations.
+For server v0.3.1, check that MCP initialization reports 0.3.1 and lists 14 tools. Use Node 22+ with local Chrome or Chromium for simulator operations.
 
 Companion to the thin MCP server `dingtalk-miniapp-mcp`: standard call order, parameter cheat sheet, troubleshooting and capability limits. (The Chinese edition `SKILL.md` is canonical; keep both in sync.)
 
@@ -18,7 +18,7 @@ Companion to the thin MCP server `dingtalk-miniapp-mcp`: standard call order, pa
 | `ding_project_open` | Open the project in the unified desktop Mini Program IDE | `projectPath`, `projectType?` (default `dingtalk-biz`), `lite?`, `appPath?` |
 | `ding_compile` | Run `minidev build` in an isolated worker; structured result | `projectPath`, `output?`, `minify?`, `timeoutMs?` |
 | `ding_dev_server` | Manage `minidev dev` HMR sessions and collect build logs | `action: start \| stop \| status`, `projectPath?` |
-| `ding_simulator` | Headless Web Simulator (`minidev.devWebSimulator` + Chrome CDP): start/stop/reload/screenshot. Default `clipMode: "phone"` = top nav + page + bottom TabBar; also `"page"` / `"full"` | `action: start \| stop \| status \| reload \| screenshot \| navigate \| back \| get_route \| get_pages \| wait_for \| wait_hidden \| get_device \| set_device \| reset_device \| batch_screenshot`, `projectPath?`, `page?`, `pageQuery?`, `clipMode?`, `savePath?` |
+| `ding_simulator` | Headless Web Simulator (`minidev.devWebSimulator` + Chrome CDP): start/stop/reload/screenshot. Default `clipMode: "phone"` = top nav + page + bottom TabBar; also `"page"` / `"full"` | `action: start \| stop \| status \| reload \| screenshot \| navigate \| back \| get_route \| get_pages \| update_baseline \| wait_update \| wait_for \| wait_hidden \| get_device \| set_device \| reset_device \| batch_screenshot`, `projectPath?`, `page?`, `pageQuery?`, `clipMode?`, `savePath?` |
 | `ding_snapshot` | Semantic snapshot: route, visible text, interactive elements with `ref`, `axTree` | `maxElements?`, `includeAxTree?` |
 | `ding_interact` | Real `tap` / `input` / `clear` / `scroll`; returns a fresh snapshot by default | `action`, `ref?` / `selector?` / `text?`, `value?`, `deltaY?`, `waitAfterMs?`, `returnSnapshot?` |
 | `ding_scenario` | Validate and run local scenarios with assertions and HTML/JSON evidence | `action: validate \| run`, `steps`, `projectPath?`, `sessionId?`, `screenshots?` |
@@ -51,7 +51,7 @@ ding_scenario({ action: "run", projectPath: "./fixtures/sample-native-miniapp", 
 
 ### Assertion and recovery boundaries
 
-- Snapshot text, locators, waits and assertions exclude text under hidden or fully transparent ancestors. This does not detect every overlap or clipping effect. If Chrome is connected before a page appears, use `ding_simulator({action:"screenshot",clipMode:"full"})` or `fullFrame:true`. Phone and page crops require an active frame.
+- Snapshot text, locators, waits and assertions exclude text under hidden or fully transparent ancestors. Text, elements and computed-style checks exclude fully clipped rectangles in the viewport and overflow containers. Partial intersections count. Rectangular `clip-path: inset()` supports px and percentages. A snapshot may list a browser-hit candidate with `uncertainClip:true`. Taps recheck the target at its center. Unresolved clipping of the target can return `uncertain_clip` for both presence and absence without blocking a definite text match elsewhere. Occlusion remains approximate. If Chrome is connected before a page appears, use `ding_simulator({action:"screenshot",clipMode:"full"})` or `fullFrame:true`. Phone and page crops require an active frame.
 - A log assertion's `keyword` must be an exact retained diagnostic category such as `TypeError`. Arbitrary business messages are rejected even for `count:0`. Omit the keyword to count all records at that level. Mock assertions accept `success`, `failure`, `denied`, `cancel`, `forwarded`, `unsupported` and `unavailable`. For example, use `{kind:"mock",api:"request",outcome:"unsupported",count:1}` for a strict-mode block.
 - After a borrowed scenario changes Mock settings, check both configuration cleanup and `mock storage`. `restored` means the live checkpoint survived, `reseeded` restores only the configured initial values after context loss, and `detached` removes a temporary runtime mock. Preloading inserts the helper after the JS directive prologue and refuses unsafe edits. If residue inspection fails, upload returns `BRIDGE_CHECK_FAILED` even with the residue override. Check file types and permissions first.
 
@@ -156,6 +156,22 @@ ding_simulator({ action: "stop" })
 - Copy the latest versioned `ref` verbatim. Refresh the snapshot on `STALE_REF`, narrow `AMBIGUOUS_ELEMENT` candidates by parent or exact rendered DOM attributes, and check overlays or disabled controls on `NOT_ACTIONABLE`. Prefer CSS for class matching. Targets scroll into view automatically.
 - Starting the same project without entry or browser overrides reuses the session. A subsequent `ding_dev_server(start)` shares its build, owned and released by `ding_simulator(stop)`. An independent dev worker cannot transfer its live build object. Stop it explicitly before starting the simulator.
 - Check `buildPhase`, `compiledAt`, `rebuiltAt` and `hmrAt`. Only SDK hmr-done events populate the last field. Wait for the expected page content to confirm updates. Navigation and stack access require the local minidev rw_host debug interface. Use page taps if unavailable. Restart with start after a Chrome/CDP disconnect. Page state is lost.
+
+### Verify the next save (0.3.1, unreleased)
+
+On the target page, record a condition that is currently false. Save the file, then use the returned `data.baseline` in the second call.
+
+```js
+const before = await ding_simulator({action:"update_baseline", verify:{text:"Version B"}})
+// Now save the AXML with the new text Version B
+await ding_simulator({action:"wait_update", baseline:before.data.baseline, timeoutMs:10000})
+```
+
+- Read `status.update` for session-local build sequence, phase, mode, millisecond timestamps and document changes. Independent `ding_dev_server(status)` sessions expose build evidence only in `sessions[].update`. Saves may coalesce. Sequences count observed cycles and cannot detect writes without SDK events. Neither `patch` nor `hmrAt` proves rendering or state retention.
+- Use `selector` and/or `text` for a visible element, optionally with `hidden:true` for disappearance. A unique selector supports `value` (input value or rendered text) or `style:{property:"background-color",equals:"rgb(34, 68, 102)"}`. For JS, take two baselines before saving. Wait on one without a condition, tap, then wait on the other with the expected result. Use synthetic, non-sensitive values.
+- Waits default to 10 seconds and cap at 60. Only `contentVerified:true` in the wait result confirms two observations of the newly met condition. This cannot establish causality. Omitting verification returns `not_checked`. Regular builds require a new document. Patches can use the same document. Check `error.details.reason` for no update, pre-existing matches, superseded cycles or unmet conditions. A successful wait consumes its baseline. Keep up to 32 baselines per session for five minutes. Rebaseline after navigation, reload, restart or supersession. Refresh snapshot refs after updates.
+- Cancelling a pending MCP wait releases that request without consuming the baseline. Reuse it before expiry unless another wait succeeded. After `unrelated_document`, take a new baseline. minidev has no build ID. Only a matching builder lifecycle sequence (`STARTING` then `COMPILING`) groups duplicate notifications as `sdk-pair`. Overlap, missing pairing evidence for duplicate starts or unmatched terminal events can set `restartRequired:true` (`restart_required`). Stop and start the owning simulator or independent dev server, then take a fresh baseline. Reloading or taking a baseline alone cannot reset this state. Normal rebuild verification uses a short Lyra teardown and new-frame window. After a failed build, use a baseline without expectations to check recovery. Simulator-owned macOS Chrome uses a temporary profile and `--use-mock-keychain`. Stopping the simulator also reaps its own Lyra process.
+
 
 ## 2. Standard workflow
 

@@ -61,7 +61,11 @@ export interface DevSessionHandle {
   sessionId: string;
   projectPath: string;
   startedAt: string;
-  getStatus(): { status: 'running' | 'stopped' | 'error'; lastBuildStatus: string };
+  getStatus(): {
+    status: 'running' | 'stopped' | 'error';
+    update?: import('../core/build-progress.js').BuildStatus;
+    lastBuildStatus: string;
+  };
   stop(): Promise<void>;
 }
 
@@ -180,7 +184,7 @@ export interface SimulatorAdapter {
   start(options: SimulatorStartOptions): Promise<SimulatorActionResult<SimulatorStatus>>;
   stop(): Promise<SimulatorActionResult<{ stopped: boolean }>>;
   status(): SimulatorStatus;
-  control?(command: string, payload: Record<string, unknown>): Promise<SimulatorActionResult>;
+  control?(command: string, payload: Record<string, unknown>, signal?: AbortSignal): Promise<SimulatorActionResult>;
   reload(): Promise<SimulatorActionResult<{ reloaded: boolean }>>;
   snapshot(options?: {
     maxElements?: number;

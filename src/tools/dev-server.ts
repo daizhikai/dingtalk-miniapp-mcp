@@ -25,6 +25,8 @@ export function registerDevServerTool(server: McpServer, ctx: ToolContext): void
         const shared = sim.running
           ? {
               owner: 'simulator',
+              update: sim.update,
+              simulatorSessionId: sim.sessionId,
               sessionId: 'simulator',
               projectPath: sim.projectPath,
               startedAt: sim.startedAt,

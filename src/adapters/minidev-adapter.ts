@@ -1,3 +1,4 @@
+import { BuildProgress } from '../core/build-progress.js';
 import { fork } from 'node:child_process';
 import crypto from 'node:crypto';
 import path from 'node:path';
@@ -91,6 +92,7 @@ export class IsolatedMinidevAdapter implements MinidevAdapter {
     });
 
     let status: 'running' | 'stopped' | 'error' = 'running';
+    const build = new BuildProgress();
     let lastBuildStatus = 'starting';
     const startedAt = new Date().toISOString();
 
@@ -110,12 +112,15 @@ export class IsolatedMinidevAdapter implements MinidevAdapter {
             message: msg.message,
             sessionId,
           });
-          if (/error|fail/i.test(msg.message)) lastBuildStatus = 'error';
-          else if (/done|success|ready|compiled/i.test(msg.message)) lastBuildStatus = 'ready';
+          if (msg.buildEvent) {
+            build.event(msg.buildEvent, msg.compileContinuation);
+            lastBuildStatus = build.phase === 'done' ? 'ready' : build.phase;
+          } else if (build.sequence === 0 && /error|fail/i.test(msg.message)) lastBuildStatus = 'error';
+          else if (build.sequence === 0 && /done|success|ready|compiled/i.test(msg.message)) lastBuildStatus = 'ready';
         } else if (msg.type === 'result') {
           clearTimeout(timer);
           if (msg.ok) {
-            lastBuildStatus = 'running';
+            if (!build.sequence) lastBuildStatus = 'running';
             resolve();
           } else {
             status = 'error';
@@ -136,7 +141,7 @@ export class IsolatedMinidevAdapter implements MinidevAdapter {
       sessionId,
       projectPath,
       startedAt,
-      getStatus: () => ({ status, lastBuildStatus }),
+      getStatus: () => ({ status, lastBuildStatus, update: build.snapshot() }),
       stop: async () => {
         status = 'stopped';
         if (child.exitCode !== null || child.killed) return;
