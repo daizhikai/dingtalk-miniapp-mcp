@@ -64,11 +64,13 @@ npm run build
 
 ---
 
-## 凭据配置优先级
+## 凭据配置优先级与新版后台说明
 
 `工具显式入参` > `环境变量 (DINGTALK_MINIAPP_ID + DINGTALK_TOKEN，或 DINGTALK_APP_KEY + DINGTALK_APP_SECRET)` > `项目根目录 ding.config.json`
 
 `ding.config.json` 参考样例见 [fixtures/sample-native-miniapp/ding.config.example.json](fixtures/sample-native-miniapp/ding.config.example.json)。所有工具返回与日志均会对 `token` / `appSecret` 自动脱敏。
+
+> **新版钉钉后台（`/fe/ai`）提示**：日常静态体检、编译、无头 Web 模拟器 UI 交互与含顶栏/底栏截屏（`ding_simulator` / `ding_snapshot` / `ding_interact`）完全无需开放平台凭据。若项目位于新版 `/fe/ai` 后台且未暴露旧版 `qyapi_alipay_eapp_base` 权限，真机预览与上传推荐直接使用 `ding_project_open` 一键唤起桌面「小程序开发者工具」以开发者登录态操作。
 
 ---
 

@@ -57,9 +57,10 @@ description: 原生钉钉小程序（AXML/ACSS/JS/JSON）本地开发、静态�
 2. 调用 `ding_log_bridge({ action: "install_file", projectPath })` 生成 `.dingtalk-dev-mcp/log-bridge.js`，引导用户在 `app.js` 顶部显式引入后复现，再调用 `ding_logs({ action: "analyze", source: "runtime" })`。
 
 ### 阶段 5：真机预览与安全上传（强门禁）
-1. **真机预览**：调用 `ding_release({ action: "preview", projectPath })` 生成预览二维码；需要手机连 Chrome DevTools 调试时加 `debug: true`。
-2. **清理 dev 态文件**：准备上传前，**必须**执行 `ding_log_bridge({ action: "cleanup", projectPath })`，并确认 `remainingAppJsReferenceLines` 为空（如非空，先移除 `app.js` 中的 `log-bridge` / `dd-mock` 引用）。
-3. **人工确认门禁**：`ding_release({ action: "upload", ... })` 会向钉钉开放平台提交新开发版本，**必须在得到用户明确确认后才可执行**，不要私自触发上传。
+1. **清理 dev 态文件**：准备真机预览或上传前，**必须**执行 `ding_log_bridge({ action: "cleanup", projectPath })`，并确认 `remainingAppJsReferenceLines` 为空（如非空，先移除 `app.js` 中的 `log-bridge` / `dd-mock` 引用）。
+2. **真机预览与上传（双通道策略）**：
+   * **新版钉钉后台（`/fe/ai`）应用（最常见，推荐路径）**：调用 `ding_project_open({ projectPath, projectType: "dingtalk-biz" })` 一键拉起桌面「小程序开发者工具」，直接复用开发者个人登录态点击真机预览或上传。（新版 `/fe/ai` 后台已不再对 `appKey + appSecret` 开放 `qyapi_alipay_eapp_base` 权限，若 `ding_release` 报 `subcode=60011` 请勿在权限管理中反复查找，直接切换 `ding_project_open` 即可。）
+   * **持有旧版持久 API Token 或已开通 `qyapi_alipay_eapp_base` 的应用**：可调用 `ding_release({ action: "preview", projectPath })`（真机远程调试加 `debug: true`）；**`ding_release({ action: "upload", ... })` 必须在得到用户明确确认后才可执行**，绝不私自触发上传。
 
 ---
 

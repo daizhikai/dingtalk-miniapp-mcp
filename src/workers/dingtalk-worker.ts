@@ -55,6 +55,13 @@ function configureSdk(sdk: DingtalkOpenSdkLike, payload: Record<string, unknown>
   }
 }
 
+function buildSdkRemediation(message: string): string | undefined {
+  if (/qyapi_alipay_eapp_base|subcode=60011/i.test(message)) {
+    return '新版钉钉开放平台（/fe/ai）已不再对 appKey+appSecret 开放 qyapi_alipay_eapp_base 自助申请。建议改用 ding_project_open(projectPath, projectType: "dingtalk-biz") 在桌面「小程序开发者工具」中以开发者登录态预览/上传；或改传旧版开放平台持久 API Token。';
+  }
+  return undefined;
+}
+
 async function handlePreview(id: string, payload: Record<string, unknown>): Promise<void> {
   const projectPath = String(payload.projectPath);
   const miniAppId = String(payload.miniAppId);
@@ -91,12 +98,14 @@ async function handlePreview(id: string, payload: Record<string, unknown>): Prom
       });
       return;
     } catch (err) {
+      const errorMessage = err instanceof Error ? err.message : String(err);
       send({
         id,
         type: 'result',
         ok: false,
         errorCode: 'SDK_ERROR',
-        errorMessage: err instanceof Error ? err.message : String(err),
+        errorMessage,
+        remediation: buildSdkRemediation(errorMessage),
       });
       return;
     }
@@ -170,12 +179,14 @@ async function handleUpload(id: string, payload: Record<string, unknown>): Promi
       });
       return;
     } catch (err) {
+      const errorMessage = err instanceof Error ? err.message : String(err);
       send({
         id,
         type: 'result',
         ok: false,
         errorCode: 'SDK_ERROR',
-        errorMessage: err instanceof Error ? err.message : String(err),
+        errorMessage,
+        remediation: buildSdkRemediation(errorMessage),
       });
       return;
     }
