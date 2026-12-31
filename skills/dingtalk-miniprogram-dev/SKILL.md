@@ -65,9 +65,10 @@ description: 原生钉钉小程序（AXML/ACSS/JS/JSON）本地开发、静态�
 * `dingtalk-personal`：钉钉第三方个人应用
 
 ### 凭据优先级与安全要求
-优先级：**工具入参 > 环境变量（`DINGTALK_MINIAPP_ID` / `DINGTALK_TOKEN`）> 项目根目录 `ding.config.json`**。
-* 切勿将包含真实 `token` 的 `ding.config.json` 提交到 Git 仓库（建议将其加入 `.gitignore`，仅提交 `ding.config.example.json`）。
-* 所有 MCP 响应与日志会自动脱敏 `token`，排查时切勿要求用户把明文 token 写入源码文件。
+优先级：**工具入参 > 环境变量（`DINGTALK_MINIAPP_ID` + `DINGTALK_TOKEN` 或 `DINGTALK_APP_KEY` + `DINGTALK_APP_SECRET`）> 项目根目录 `ding.config.json`**。
+* `dingtalk-miniapp-opensdk` 同时支持 `accessToken`（`token`）与 `appKey + appSecret` 两种钉钉开放平台鉴权模式。
+* 切勿将包含真实 `token` / `appSecret` 的 `ding.config.json` 提交到 Git 仓库（建议将其加入 `.gitignore`，仅提交 `ding.config.example.json`）。
+* 所有 MCP 响应与日志会自动脱敏 `token` / `appSecret`，排查时切勿要求用户把明文凭据写入源码文件。
 
 ---
 

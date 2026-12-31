@@ -3,7 +3,20 @@ import { promisify } from 'node:util';
 import type { ParentToWorkerMessage, WorkerToParentMessage } from './protocol.js';
 
 const execFileAsync = promisify(execFile);
+
+interface MinidevDevServerLike {
+  on(event: string, listener: (...args: unknown[]) => void): void;
+  stop(): Promise<void>;
+}
+
+interface MinidevApiLike {
+  build?: (opts: Record<string, unknown>) => Promise<{ dist?: string; result?: Record<string, unknown> }>;
+  dev?: (opts: Record<string, unknown>) => Promise<{ devServer?: MinidevDevServerLike; dist?: string }>;
+  startIde?: (opts: Record<string, unknown>) => Promise<void>;
+}
+
 let activeDevChild: ChildProcess | undefined;
+let activeDevServer: MinidevDevServerLike | undefined;
 
 function send(msg: WorkerToParentMessage): void {
   if (typeof process.send === 'function') {
@@ -11,12 +24,35 @@ function send(msg: WorkerToParentMessage): void {
   }
 }
 
-async function loadOptionalModule(pkgName: string): Promise<Record<string, unknown> | undefined> {
+async function loadMinidevModule(): Promise<{ api?: MinidevApiLike; loadError?: string }> {
   try {
+    const pkgName: string = 'minidev';
     const mod = (await import(pkgName)) as Record<string, unknown>;
-    return (mod.minidev as Record<string, unknown>) ?? (mod.default as Record<string, unknown>) ?? mod;
-  } catch {
-    return undefined;
+    const root = (mod.default && typeof mod.default === 'object' ? (mod.default as Record<string, unknown>) : mod);
+    const setSpinner = (mod.setSpinnerEnabled ?? root.setSpinnerEnabled) as
+      | ((enabled: boolean) => void)
+      | undefined;
+    if (typeof setSpinner === 'function') {
+      setSpinner(false);
+    }
+    const candidates = [mod.minidev, root.minidev, root.default, mod.default, mod];
+    for (const c of candidates) {
+      if (c && typeof c === 'object') {
+        const api = c as MinidevApiLike;
+        if (typeof api.build === 'function' || typeof api.dev === 'function') {
+          return { api };
+        }
+      }
+    }
+    return {};
+  } catch (err: unknown) {
+    const e = err as NodeJS.ErrnoException;
+    if (e.code !== 'ERR_MODULE_NOT_FOUND' && e.code !== 'MODULE_NOT_FOUND') {
+      const msg = err instanceof Error ? err.message : String(err);
+      console.error('[minidev-worker] failed to load minidev module:', msg);
+      return { loadError: msg };
+    }
+    return {};
   }
 }
 
@@ -25,15 +61,30 @@ async function handleBuild(id: string, payload: Record<string, unknown>): Promis
   const output = typeof payload.output === 'string' ? payload.output : undefined;
   const minify = Boolean(payload.minify);
 
-  const minidev = await loadOptionalModule('minidev');
+  const { api: minidev, loadError } = await loadMinidevModule();
   if (minidev && typeof minidev.build === 'function') {
     try {
-      const result = await (minidev.build as (opts: Record<string, unknown>) => Promise<unknown>)({
+      const built = await minidev.build({
         project,
         ...(output ? { output } : {}),
         minify,
       });
-      send({ id, type: 'result', ok: true, data: { outputPath: output ?? `${project}/dist`, raw: result } });
+      const resultObj = built?.result;
+      const outPath =
+        built?.dist ??
+        (typeof resultObj?.outPath === 'string' ? resultObj.outPath : undefined) ??
+        output ??
+        `${project}/dist`;
+      send({
+        id,
+        type: 'result',
+        ok: true,
+        data: {
+          outputPath: outPath,
+          size: typeof resultObj?.size === 'number' ? resultObj.size : undefined,
+          tarFilePath: typeof resultObj?.tarFilePath === 'string' ? resultObj.tarFilePath : undefined,
+        },
+      });
       return;
     } catch (err) {
       send({
@@ -62,9 +113,13 @@ async function handleBuild(id: string, payload: Record<string, unknown>): Promis
         id,
         type: 'result',
         ok: false,
-        errorCode: 'DEPENDENCY_MISSING',
-        errorMessage: '未检测到 minidev SDK 或全局 minidev CLI',
-        remediation: '执行 npm i -g minidev --registry=https://registry.npmmirror.com 后重试',
+        errorCode: loadError ? 'SDK_ERROR' : 'DEPENDENCY_MISSING',
+        errorMessage: loadError
+          ? `加载 minidev SDK 失败: ${loadError}`
+          : '未检测到 minidev SDK 或全局 minidev CLI',
+        remediation: loadError
+          ? '检查 ~/.minidev 目录读写权限或 Node 版本兼容性'
+          : '执行 npm i -g minidev --registry=https://registry.npmmirror.com 后重试',
       });
       return;
     }
@@ -83,6 +138,30 @@ async function handleOpenIde(id: string, payload: Record<string, unknown>): Prom
   const projectType = String(payload.projectType ?? 'dingtalk-biz');
   const lite = Boolean(payload.lite);
   const appPath = typeof payload.appPath === 'string' ? payload.appPath : undefined;
+
+  const { api: minidev } = await loadMinidevModule();
+  if (minidev && typeof minidev.startIde === 'function') {
+    try {
+      await minidev.startIde({
+        project,
+        projectType,
+        lite,
+        ...(appPath ? { appPath } : {}),
+      });
+      send({ id, type: 'result', ok: true, data: { launchedVia: 'minidev' } });
+      return;
+    } catch (err) {
+      send({
+        id,
+        type: 'result',
+        ok: false,
+        errorCode: 'SDK_ERROR',
+        errorMessage: err instanceof Error ? err.message : String(err),
+        remediation: '确认本机已安装统一版「小程序开发者工具」，或通过 appPath 参数显式指定路径',
+      });
+      return;
+    }
+  }
 
   const args = ['ide', '-p', project, '--project-type', projectType];
   if (lite) args.push('--lite');
@@ -116,8 +195,48 @@ async function handleOpenIde(id: string, payload: Record<string, unknown>): Prom
   }
 }
 
-function handleDevStart(id: string, payload: Record<string, unknown>): void {
+async function handleDevStart(id: string, payload: Record<string, unknown>): Promise<void> {
   const project = String(payload.projectPath);
+
+  const { api: minidev } = await loadMinidevModule();
+  if (minidev && typeof minidev.dev === 'function') {
+    try {
+      const built = await minidev.dev({ project, hmr: true });
+      const devServer = built?.devServer;
+      if (devServer) {
+        activeDevServer = devServer;
+        devServer.on('compile', () => send({ id, type: 'event', level: 'info', message: '[minidev dev] compile started' }));
+        devServer.on('done', (res: unknown) =>
+          send({ id, type: 'event', level: 'info', message: `[minidev dev] compile done: ${JSON.stringify(res)}` }),
+        );
+        devServer.on('hmr-done', () => send({ id, type: 'event', level: 'info', message: '[minidev dev] hmr done' }));
+        devServer.on('error', (err: unknown) => {
+          const msg = err && typeof err === 'object' && 'message' in err ? String((err as { message: unknown }).message) : String(err);
+          send({ id, type: 'event', level: 'error', message: `[minidev dev] error: ${msg}` });
+        });
+        devServer.on('hmr-error', (err: unknown) => {
+          const msg = err && typeof err === 'object' && 'message' in err ? String((err as { message: unknown }).message) : String(err);
+          send({ id, type: 'event', level: 'error', message: `[minidev dev] hmr-error: ${msg}` });
+        });
+        devServer.on('log', (data: unknown) => {
+          const line = String(data ?? '').trim();
+          if (line) send({ id, type: 'event', level: 'info', message: line });
+        });
+        send({ id, type: 'result', ok: true, data: { started: true, dist: built.dist } });
+        return;
+      }
+    } catch (err) {
+      send({
+        id,
+        type: 'result',
+        ok: false,
+        errorCode: 'SDK_ERROR',
+        errorMessage: err instanceof Error ? err.message : String(err),
+      });
+      return;
+    }
+  }
+
   const child = spawn('minidev', ['dev', '-p', project], {
     stdio: ['ignore', 'pipe', 'pipe'],
   });
@@ -148,10 +267,20 @@ function handleDevStart(id: string, payload: Record<string, unknown>): void {
 
 process.on('message', (raw: ParentToWorkerMessage) => {
   if ('type' in raw && raw.type === 'shutdown') {
-    if (activeDevChild && !activeDevChild.killed) {
-      activeDevChild.kill('SIGTERM');
-    }
-    process.exit(0);
+    void (async () => {
+      if (activeDevServer) {
+        try {
+          await activeDevServer.stop();
+        } catch {
+          // ignore stop error on shutdown
+        }
+      }
+      if (activeDevChild && !activeDevChild.killed) {
+        activeDevChild.kill('SIGTERM');
+      }
+      process.exit(0);
+    })();
+    return;
   }
   if ('command' in raw) {
     if (raw.command === 'build') {
@@ -159,7 +288,7 @@ process.on('message', (raw: ParentToWorkerMessage) => {
     } else if (raw.command === 'open_ide') {
       void handleOpenIde(raw.id, raw.payload);
     } else if (raw.command === 'dev_start') {
-      handleDevStart(raw.id, raw.payload);
+      void handleDevStart(raw.id, raw.payload);
     }
   }
 });

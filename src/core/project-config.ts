@@ -10,6 +10,11 @@ export interface ResolvedCredentials {
   token?: string;
   tokenMasked?: string;
   tokenSource: CredentialSource;
+  appKey?: string;
+  appKeySource: CredentialSource;
+  appSecret?: string;
+  appSecretMasked?: string;
+  appSecretSource: CredentialSource;
 }
 
 export interface ResolvedProjectConfig {
@@ -58,11 +63,12 @@ function asNonEmptyString(val: unknown): string | undefined {
 
 export async function resolveProjectConfig(
   rawProjectPath: string,
-  overrides: { miniAppId?: string; token?: string } = {},
+  overrides: { miniAppId?: string; token?: string; appKey?: string; appSecret?: string } = {},
   env: NodeJS.ProcessEnv = process.env,
 ): Promise<ResolvedProjectConfig> {
-  const projectPath = path.resolve(rawProjectPath);
-  const exists = await fileExists(projectPath);
+  const resolvedPath = path.resolve(rawProjectPath);
+  const exists = await fileExists(resolvedPath);
+  const projectPath = exists ? await fs.realpath(resolvedPath).catch(() => resolvedPath) : resolvedPath;
   const configParseErrors: string[] = [];
 
   if (!exists) {
@@ -76,6 +82,8 @@ export async function resolveProjectConfig(
       credentials: {
         miniAppIdSource: 'missing',
         tokenSource: 'missing',
+        appKeySource: 'missing',
+        appSecretSource: 'missing',
       },
     };
   }
@@ -98,37 +106,25 @@ export async function resolveProjectConfig(
     : undefined;
 
   const cfgMiniAppId = asNonEmptyString(dingConfig?.miniAppId ?? dingConfig?.appid);
-  const cfgToken = asNonEmptyString(dingConfig?.token);
+  const cfgToken = asNonEmptyString(dingConfig?.token ?? dingConfig?.accessToken);
+  const cfgAppKey = asNonEmptyString(dingConfig?.appKey);
+  const cfgAppSecret = asNonEmptyString(dingConfig?.appSecret);
 
-  const paramMiniAppId = asNonEmptyString(overrides.miniAppId);
-  const envMiniAppId = asNonEmptyString(env.DINGTALK_MINIAPP_ID);
-  let miniAppId: string | undefined;
-  let miniAppIdSource: CredentialSource = 'missing';
-  if (paramMiniAppId) {
-    miniAppId = paramMiniAppId;
-    miniAppIdSource = 'param';
-  } else if (envMiniAppId) {
-    miniAppId = envMiniAppId;
-    miniAppIdSource = 'env';
-  } else if (cfgMiniAppId) {
-    miniAppId = cfgMiniAppId;
-    miniAppIdSource = 'config';
-  }
+  const pick = (
+    paramVal: string | undefined,
+    envVal: string | undefined,
+    cfgVal: string | undefined,
+  ): { value?: string; source: CredentialSource } => {
+    if (paramVal) return { value: paramVal, source: 'param' };
+    if (envVal) return { value: envVal, source: 'env' };
+    if (cfgVal) return { value: cfgVal, source: 'config' };
+    return { source: 'missing' };
+  };
 
-  const paramToken = asNonEmptyString(overrides.token);
-  const envToken = asNonEmptyString(env.DINGTALK_TOKEN);
-  let token: string | undefined;
-  let tokenSource: CredentialSource = 'missing';
-  if (paramToken) {
-    token = paramToken;
-    tokenSource = 'param';
-  } else if (envToken) {
-    token = envToken;
-    tokenSource = 'env';
-  } else if (cfgToken) {
-    token = cfgToken;
-    tokenSource = 'config';
-  }
+  const miniAppIdRes = pick(asNonEmptyString(overrides.miniAppId), asNonEmptyString(env.DINGTALK_MINIAPP_ID), cfgMiniAppId);
+  const tokenRes = pick(asNonEmptyString(overrides.token), asNonEmptyString(env.DINGTALK_TOKEN), cfgToken);
+  const appKeyRes = pick(asNonEmptyString(overrides.appKey), asNonEmptyString(env.DINGTALK_APP_KEY), cfgAppKey);
+  const appSecretRes = pick(asNonEmptyString(overrides.appSecret), asNonEmptyString(env.DINGTALK_APP_SECRET), cfgAppSecret);
 
   return {
     projectPath,
@@ -140,11 +136,16 @@ export async function resolveProjectConfig(
     dingConfig,
     configParseErrors,
     credentials: {
-      miniAppId,
-      miniAppIdSource,
-      token,
-      tokenMasked: token ? maskSecret(token) : undefined,
-      tokenSource,
+      miniAppId: miniAppIdRes.value,
+      miniAppIdSource: miniAppIdRes.source,
+      token: tokenRes.value,
+      tokenMasked: tokenRes.value ? maskSecret(tokenRes.value) : undefined,
+      tokenSource: tokenRes.source,
+      appKey: appKeyRes.value,
+      appKeySource: appKeyRes.source,
+      appSecret: appSecretRes.value,
+      appSecretMasked: appSecretRes.value ? maskSecret(appSecretRes.value) : undefined,
+      appSecretSource: appSecretRes.source,
     },
   };
 }

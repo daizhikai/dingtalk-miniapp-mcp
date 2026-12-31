@@ -21,6 +21,7 @@ export class IsolatedDingtalkAdapter implements DingtalkAdapter {
   }
 
   async preview(options: PreviewOptions): Promise<PreviewResult> {
+    const secrets = [options.token, options.appSecret].filter((s): s is string => Boolean(s));
     const res = await runIsolatedWorkerTask<Partial<PreviewResult>>({
       workerPath: WORKER_PATH,
       command: 'preview',
@@ -28,11 +29,13 @@ export class IsolatedDingtalkAdapter implements DingtalkAdapter {
         projectPath: options.projectPath,
         miniAppId: options.miniAppId,
         token: options.token,
+        appKey: options.appKey,
+        appSecret: options.appSecret,
         debug: options.debug ?? false,
       },
       logStore: this.logStore,
       logSource: 'build',
-      secrets: [options.token],
+      secrets,
       timeoutMs: options.timeoutMs ?? 180_000,
     });
 
@@ -57,6 +60,7 @@ export class IsolatedDingtalkAdapter implements DingtalkAdapter {
   }
 
   async upload(options: UploadOptions): Promise<UploadResult> {
+    const secrets = [options.token, options.appSecret].filter((s): s is string => Boolean(s));
     const res = await runIsolatedWorkerTask<Partial<UploadResult>>({
       workerPath: WORKER_PATH,
       command: 'upload',
@@ -64,12 +68,14 @@ export class IsolatedDingtalkAdapter implements DingtalkAdapter {
         projectPath: options.projectPath,
         miniAppId: options.miniAppId,
         token: options.token,
+        appKey: options.appKey,
+        appSecret: options.appSecret,
         version: options.version,
         desc: options.desc,
       },
       logStore: this.logStore,
       logSource: 'build',
-      secrets: [options.token],
+      secrets,
       timeoutMs: options.timeoutMs ?? 180_000,
     });
 

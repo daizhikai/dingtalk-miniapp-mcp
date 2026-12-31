@@ -36,12 +36,17 @@ async function runQuickCommand(cmd: string, args: string[]): Promise<string | un
   }
 }
 
-function canResolvePackage(pkgName: string): boolean {
+function resolvePackageVersion(pkgName: string): { available: boolean; version?: string } {
   try {
-    require.resolve(pkgName);
-    return true;
+    const pkgJson = require(`${pkgName}/package.json`) as { version?: string };
+    return { available: true, version: pkgJson.version };
   } catch {
-    return false;
+    try {
+      require.resolve(pkgName);
+      return { available: true };
+    } catch {
+      return { available: false };
+    }
   }
 }
 
@@ -74,8 +79,8 @@ export class DefaultEnvironmentProbe implements EnvironmentProbe {
       runQuickCommand('ding', ['-v']),
     ]);
 
-    const minidevPkg = canResolvePackage('minidev');
-    const opensdkPkg = canResolvePackage('dingtalk-miniapp-opensdk');
+    const minidevPkg = resolvePackageVersion('minidev');
+    const opensdkPkg = resolvePackageVersion('dingtalk-miniapp-opensdk');
 
     return {
       nodeVersion: process.version,
@@ -83,9 +88,10 @@ export class DefaultEnvironmentProbe implements EnvironmentProbe {
       ideInstalled: Boolean(idePath),
       idePath,
       ideRunning,
-      minidevAvailable: minidevPkg || Boolean(minidevCliVer),
-      minidevVersion: minidevCliVer,
-      dingtalkOpenSdkAvailable: opensdkPkg,
+      minidevAvailable: minidevPkg.available || Boolean(minidevCliVer),
+      minidevVersion: minidevPkg.version ?? minidevCliVer,
+      dingtalkOpenSdkAvailable: opensdkPkg.available,
+      dingtalkOpenSdkVersion: opensdkPkg.version,
       dingCliAvailable: Boolean(dingCliVer),
       dingCliVersion: dingCliVer,
     };

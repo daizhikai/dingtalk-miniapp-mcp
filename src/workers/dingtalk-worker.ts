@@ -4,57 +4,92 @@ import type { ParentToWorkerMessage, WorkerToParentMessage } from './protocol.js
 
 const execFileAsync = promisify(execFile);
 
+interface DingtalkOpenSdkLike {
+  setConfig: (cfg: { accessToken?: string; appKey?: string; appSecret?: string; host?: string }) => void;
+  previewBuild?: (opts: {
+    project: string;
+    miniAppId: string;
+    buildTarget: string;
+    onProgressUpdate: (msg: { status?: string; data?: unknown }) => void;
+  }) => Promise<string>;
+  miniUpload?: (opts: {
+    project: string;
+    miniAppId: string;
+    packageVersion?: string;
+    onProgressUpdate: (msg: { status?: string; data?: unknown }) => void;
+  }) => Promise<{ subApplicationType?: string; packageVersion?: string }>;
+}
+
 function send(msg: WorkerToParentMessage): void {
   if (typeof process.send === 'function') {
     process.send(msg);
   }
 }
 
-async function loadOptionalModule(pkgName: string): Promise<Record<string, unknown> | undefined> {
+async function loadOpenSdk(): Promise<DingtalkOpenSdkLike | undefined> {
   try {
+    const pkgName: string = 'dingtalk-miniapp-opensdk';
     const mod = (await import(pkgName)) as Record<string, unknown>;
-    return (mod.default as Record<string, unknown>) ?? mod;
+    const candidate = (mod.sdk ??
+      (mod.default as Record<string, unknown> | undefined)?.sdk ??
+      mod.default ??
+      mod) as DingtalkOpenSdkLike;
+    if (candidate && typeof candidate.setConfig === 'function') {
+      return candidate;
+    }
+    return undefined;
   } catch {
     return undefined;
+  }
+}
+
+function configureSdk(sdk: DingtalkOpenSdkLike, payload: Record<string, unknown>): void {
+  const token = typeof payload.token === 'string' && payload.token ? payload.token : undefined;
+  const appKey = typeof payload.appKey === 'string' && payload.appKey ? payload.appKey : undefined;
+  const appSecret = typeof payload.appSecret === 'string' && payload.appSecret ? payload.appSecret : undefined;
+
+  if (appKey && appSecret) {
+    sdk.setConfig({ appKey, appSecret });
+  } else {
+    sdk.setConfig({ accessToken: token });
   }
 }
 
 async function handlePreview(id: string, payload: Record<string, unknown>): Promise<void> {
   const projectPath = String(payload.projectPath);
   const miniAppId = String(payload.miniAppId);
-  const token = String(payload.token);
+  const token = typeof payload.token === 'string' ? payload.token : '';
   const debug = Boolean(payload.debug);
 
-  const sdk = await loadOptionalModule('dingtalk-miniapp-opensdk');
-  if (sdk) {
+  const sdk = await loadOpenSdk();
+  if (sdk && typeof sdk.previewBuild === 'function') {
     try {
-      if (typeof sdk.setConfig === 'function') {
-        (sdk.setConfig as (cfg: Record<string, unknown>) => void)({ appKey: miniAppId, appid: miniAppId, token });
-      }
-      const previewFn = (sdk.preview ?? sdk.miniPreview) as
-        | ((opts: Record<string, unknown>) => Promise<Record<string, unknown> | undefined>)
-        | undefined;
-      if (typeof previewFn === 'function') {
-        const res = await previewFn({
-          project: projectPath,
-          projectPath,
-          miniAppId,
-          appid: miniAppId,
-          token,
+      configureSdk(sdk, payload);
+      const qrCodeUrl = await sdk.previewBuild({
+        project: projectPath,
+        miniAppId,
+        buildTarget: debug ? 'RemoteX' : 'Preview',
+        onProgressUpdate: (msg) => {
+          send({
+            id,
+            type: 'event',
+            level: 'info',
+            message: `[dingtalk-opensdk preview] status=${msg?.status ?? 'unknown'}`,
+            data: msg?.data,
+          });
+        },
+      });
+      send({
+        id,
+        type: 'result',
+        ok: true,
+        data: {
           debug,
-        });
-        send({
-          id,
-          type: 'result',
-          ok: true,
-          data: {
-            debug,
-            qrCodeUrl: typeof res?.qrCodeUrl === 'string' ? res.qrCodeUrl : undefined,
-            rawSummary: JSON.stringify(res ?? { ok: true }),
-          },
-        });
-        return;
-      }
+          qrCodeUrl: typeof qrCodeUrl === 'string' && qrCodeUrl.length > 0 ? qrCodeUrl : undefined,
+          rawSummary: `previewBuild finished (${debug ? 'RemoteX' : 'Preview'})`,
+        },
+      });
+      return;
     } catch (err) {
       send({
         id,
@@ -73,7 +108,7 @@ async function handlePreview(id: string, payload: Record<string, unknown>): Prom
     const { stdout, stderr } = await execFileAsync('ding', args, { maxBuffer: 10 * 1024 * 1024 });
     if (stdout) console.log(stdout);
     if (stderr) console.error(stderr);
-    const urlMatch = stdout.match(/https?:\/\/[^\s]+/);
+    const urlMatch = stdout.match(/(?:https?|dingtalk):\/\/[^\s]+/);
     send({
       id,
       type: 'result',
@@ -103,40 +138,37 @@ async function handlePreview(id: string, payload: Record<string, unknown>): Prom
 async function handleUpload(id: string, payload: Record<string, unknown>): Promise<void> {
   const projectPath = String(payload.projectPath);
   const miniAppId = String(payload.miniAppId);
-  const token = String(payload.token);
+  const token = typeof payload.token === 'string' ? payload.token : '';
   const version = typeof payload.version === 'string' ? payload.version : undefined;
-  const desc = typeof payload.desc === 'string' ? payload.desc : undefined;
 
-  const sdk = await loadOptionalModule('dingtalk-miniapp-opensdk');
-  if (sdk) {
+  const sdk = await loadOpenSdk();
+  if (sdk && typeof sdk.miniUpload === 'function') {
     try {
-      if (typeof sdk.setConfig === 'function') {
-        (sdk.setConfig as (cfg: Record<string, unknown>) => void)({ appKey: miniAppId, appid: miniAppId, token });
-      }
-      const uploadFn = (sdk.miniUpload ?? sdk.upload) as
-        | ((opts: Record<string, unknown>) => Promise<Record<string, unknown> | undefined>)
-        | undefined;
-      if (typeof uploadFn === 'function') {
-        const res = await uploadFn({
-          project: projectPath,
-          projectPath,
-          miniAppId,
-          appid: miniAppId,
-          token,
-          ...(version ? { version } : {}),
-          ...(desc ? { desc } : {}),
-        });
-        send({
-          id,
-          type: 'result',
-          ok: true,
-          data: {
-            version: typeof res?.version === 'string' ? res.version : version,
-            rawSummary: JSON.stringify(res ?? { ok: true }),
-          },
-        });
-        return;
-      }
+      configureSdk(sdk, payload);
+      const res = await sdk.miniUpload({
+        project: projectPath,
+        miniAppId,
+        ...(version ? { packageVersion: version } : {}),
+        onProgressUpdate: (msg) => {
+          send({
+            id,
+            type: 'event',
+            level: 'info',
+            message: `[dingtalk-opensdk upload] status=${msg?.status ?? 'unknown'}`,
+            data: msg?.data,
+          });
+        },
+      });
+      send({
+        id,
+        type: 'result',
+        ok: true,
+        data: {
+          version: res?.packageVersion ?? version,
+          rawSummary: JSON.stringify(res ?? { ok: true }),
+        },
+      });
+      return;
     } catch (err) {
       send({
         id,

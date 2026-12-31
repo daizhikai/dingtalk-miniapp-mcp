@@ -32,8 +32,11 @@ export function registerEnvCheckTool(server: McpServer, ctx: ToolContext): void 
       if (project && !project.credentials.miniAppId) {
         remediations.push('配置 miniAppId：可在 ding.config.json 或环境变量 DINGTALK_MINIAPP_ID 中设置');
       }
-      if (project && !project.credentials.token) {
-        remediations.push('配置开放平台 token：可在 ding.config.json 或环境变量 DINGTALK_TOKEN 中设置');
+      const hasProjectAuth = project
+        ? Boolean(project.credentials.token || (project.credentials.appKey && project.credentials.appSecret))
+        : true;
+      if (project && !hasProjectAuth) {
+        remediations.push('配置开放平台鉴权：在 ding.config.json 或环境变量中设置 DINGTALK_TOKEN（或 DINGTALK_APP_KEY + DINGTALK_APP_SECRET）');
       }
 
       const readyFor = {
@@ -42,10 +45,10 @@ export function registerEnvCheckTool(server: McpServer, ctx: ToolContext): void 
         ideOpen: (env.minidevAvailable || env.dingCliAvailable) && env.ideInstalled,
         preview:
           (env.dingtalkOpenSdkAvailable || env.dingCliAvailable) &&
-          (project ? Boolean(project.credentials.miniAppId && project.credentials.token) : true),
+          (project ? Boolean(project.credentials.miniAppId && hasProjectAuth) : true),
         upload:
           (env.dingtalkOpenSdkAvailable || env.dingCliAvailable) &&
-          (project ? Boolean(project.credentials.miniAppId && project.credentials.token) : true),
+          (project ? Boolean(project.credentials.miniAppId && hasProjectAuth) : true),
       };
 
       const projectSummary = project
@@ -61,15 +64,23 @@ export function registerEnvCheckTool(server: McpServer, ctx: ToolContext): void 
               miniAppIdSource: project.credentials.miniAppIdSource,
               tokenMasked: project.credentials.tokenMasked,
               tokenSource: project.credentials.tokenSource,
+              appKey: project.credentials.appKey,
+              appKeySource: project.credentials.appKeySource,
+              appSecretMasked: project.credentials.appSecretMasked,
+              appSecretSource: project.credentials.appSecretSource,
             },
           }
         : undefined;
+
+      const secrets = [project?.credentials.token, project?.credentials.appSecret].filter(
+        (s): s is string => Boolean(s),
+      );
 
       return okResult(
         'ding_env_check',
         { environment: env, project: projectSummary, readyFor, remediations },
         Date.now() - started,
-        project?.credentials.token ? [project.credentials.token] : [],
+        secrets,
       );
     },
   );

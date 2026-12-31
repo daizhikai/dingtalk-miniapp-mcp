@@ -17,15 +17,17 @@ export function registerReleaseTool(server: McpServer, ctx: ToolContext): void {
         version: z.string().optional().describe('仅 upload 有效：版本号（可选）'),
         desc: z.string().optional().describe('仅 upload 有效：版本描述（可选）'),
         miniAppId: z.string().optional().describe('可选：覆盖环境变量或 ding.config.json 中的 miniAppId'),
-        token: z.string().optional().describe('可选：覆盖环境变量或 ding.config.json 中的开放平台 token'),
+        token: z.string().optional().describe('可选：覆盖环境变量或 ding.config.json 中的开放平台 accessToken/token'),
+        appKey: z.string().optional().describe('可选：钉钉开放平台 appKey（配合 appSecret 使用，替代 token）'),
+        appSecret: z.string().optional().describe('可选：钉钉开放平台 appSecret（配合 appKey 使用，替代 token）'),
         allowBridgeOnUpload: z.boolean().optional().describe('默认 false；仅排查特殊场景时可显式放行含 bridge 的上传'),
         timeoutMs: z.number().int().positive().optional().describe('超时时间（毫秒），默认 180000'),
       },
     },
-    async ({ action, projectPath, debug, version, desc, miniAppId, token, allowBridgeOnUpload, timeoutMs }) => {
+    async ({ action, projectPath, debug, version, desc, miniAppId, token, appKey, appSecret, allowBridgeOnUpload, timeoutMs }) => {
       const started = Date.now();
-      const cfg = await resolveProjectConfig(projectPath, { miniAppId, token });
-      const secrets = cfg.credentials.token ? [cfg.credentials.token] : [];
+      const cfg = await resolveProjectConfig(projectPath, { miniAppId, token, appKey, appSecret });
+      const secrets = [cfg.credentials.token, cfg.credentials.appSecret].filter((s): s is string => Boolean(s));
 
       if (!cfg.exists || !cfg.hasAppJson) {
         return errorResult(
@@ -38,16 +40,17 @@ export function registerReleaseTool(server: McpServer, ctx: ToolContext): void {
         );
       }
 
-      if (!cfg.credentials.miniAppId || !cfg.credentials.token) {
+      const hasAuth = Boolean(cfg.credentials.token || (cfg.credentials.appKey && cfg.credentials.appSecret));
+      if (!cfg.credentials.miniAppId || !hasAuth) {
         const missing: string[] = [];
         if (!cfg.credentials.miniAppId) missing.push('miniAppId (DINGTALK_MINIAPP_ID)');
-        if (!cfg.credentials.token) missing.push('token (DINGTALK_TOKEN)');
+        if (!hasAuth) missing.push('token (DINGTALK_TOKEN) 或 appKey+appSecret (DINGTALK_APP_KEY + DINGTALK_APP_SECRET)');
         return errorResult(
           'ding_release',
           'CREDENTIAL_MISSING',
           `缺少钉钉开放平台凭据: ${missing.join(', ')}`,
           Date.now() - started,
-          { remediation: '请通过工具入参、环境变量或项目根目录 ding.config.json 提供 miniAppId 与 token' },
+          { remediation: '请通过工具入参、环境变量或项目根目录 ding.config.json 提供 miniAppId 与 token（或 appKey + appSecret）' },
           secrets,
         );
       }
@@ -74,6 +77,8 @@ export function registerReleaseTool(server: McpServer, ctx: ToolContext): void {
           projectPath: cfg.projectPath,
           miniAppId: cfg.credentials.miniAppId,
           token: cfg.credentials.token,
+          appKey: cfg.credentials.appKey,
+          appSecret: cfg.credentials.appSecret,
           debug: debug ?? false,
           timeoutMs,
         });
@@ -107,6 +112,8 @@ export function registerReleaseTool(server: McpServer, ctx: ToolContext): void {
         projectPath: cfg.projectPath,
         miniAppId: cfg.credentials.miniAppId,
         token: cfg.credentials.token,
+        appKey: cfg.credentials.appKey,
+        appSecret: cfg.credentials.appSecret,
         version,
         desc,
         timeoutMs,

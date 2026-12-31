@@ -75,9 +75,9 @@ npm i -g dingtalk-design-cli --registry=https://registry.npmmirror.com
 
 ## 凭据配置优先级
 
-`工具显式入参` > `环境变量 (DINGTALK_MINIAPP_ID / DINGTALK_TOKEN)` > `项目根目录 ding.config.json`
+`工具显式入参` > `环境变量 (DINGTALK_MINIAPP_ID + DINGTALK_TOKEN，或 DINGTALK_APP_KEY + DINGTALK_APP_SECRET)` > `项目根目录 ding.config.json`
 
-`ding.config.json` 参考样例见 [fixtures/sample-native-miniapp/ding.config.example.json](fixtures/sample-native-miniapp/ding.config.example.json)。所有工具返回与日志均会对 `token` 自动脱敏。
+`ding.config.json` 参考样例见 [fixtures/sample-native-miniapp/ding.config.example.json](fixtures/sample-native-miniapp/ding.config.example.json)。所有工具返回与日志均会对 `token` / `appSecret` 自动脱敏。
 
 ---
 

@@ -9,6 +9,7 @@ export interface EnvProbeResult {
   minidevAvailable: boolean;
   minidevVersion?: string;
   dingtalkOpenSdkAvailable: boolean;
+  dingtalkOpenSdkVersion?: string;
   dingCliAvailable: boolean;
   dingCliVersion?: string;
 }
@@ -66,7 +67,9 @@ export interface MinidevAdapter {
 export interface PreviewOptions {
   projectPath: string;
   miniAppId: string;
-  token: string;
+  token?: string;
+  appKey?: string;
+  appSecret?: string;
   debug?: boolean;
   timeoutMs?: number;
 }
@@ -86,7 +89,9 @@ export interface PreviewResult {
 export interface UploadOptions {
   projectPath: string;
   miniAppId: string;
-  token: string;
+  token?: string;
+  appKey?: string;
+  appSecret?: string;
   version?: string;
   desc?: string;
   timeoutMs?: number;
