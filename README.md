@@ -74,6 +74,19 @@ npm run build
 
 ---
 
+## 使用无头模拟器的注意事项
+
+- 模拟器底层是支付宝内核（`my=true, dd=false`）。项目若调用 `dd.*`，需先 `ding_log_bridge({ action: "install_dd_mock" })`，并在 `app.js` 顶部临时 `require('./.dingtalk-dev-mcp/dd-mock.js')`；用完执行 `cleanup` 并移除该引用。
+- 模拟器无法替代真机：原生组件、真实鉴权（`dd.getAuthCode` 等）、权限弹窗仍需真机或桌面 IDE 验证。
+- 桌面「小程序开发者工具」不开放调试端口，本项目只用它做预览与上传（`ding_project_open`），不对其做自动化。
+- 工具在子进程中读写你的项目目录；`ding_release(upload)` 会真实上传，请先确认。
+
+## 已知限制
+
+- 目前仅在 macOS + Node 18+ 上验证过。
+- `minidev` 为第三方 SDK，其版本升级可能影响 Worker 适配（见 `src/workers/`）。
+- 本项目为非官方社区项目，与钉钉 / 阿里巴巴无隶属关系。
+
 ## 测试与验证
 
 ```bash
@@ -88,6 +101,11 @@ npm run test:e2e:simulator
 
 ## 文档
 
-- Phase 1 设计规范：[docs/superpowers/specs/2026-12-31-dingtalk-dev-mcp-phase1-design.md](docs/superpowers/specs/2026-12-31-dingtalk-dev-mcp-phase1-design.md)
-- Phase 2 设计规范：[docs/superpowers/specs/2026-12-31-dingtalk-dev-mcp-phase2-design.md](docs/superpowers/specs/2026-12-31-dingtalk-dev-mcp-phase2-design.md)
+- Phase 1 设计规范：[docs/design/2026-12-31-dingtalk-dev-mcp-phase1-design.md](docs/design/2026-12-31-dingtalk-dev-mcp-phase1-design.md)
+- Phase 2 设计规范：[docs/design/2026-12-31-dingtalk-dev-mcp-phase2-design.md](docs/design/2026-12-31-dingtalk-dev-mcp-phase2-design.md)
 - 配套 Skill：[skills/dingtalk-miniprogram-dev/SKILL.md](skills/dingtalk-miniprogram-dev/SKILL.md)
+- 实现计划（历史记录）：[docs/plans/](docs/plans/)
+
+## 参与贡献与许可
+
+见 [CONTRIBUTING.md](CONTRIBUTING.md)。本项目以 [MIT](LICENSE) 协议开源。

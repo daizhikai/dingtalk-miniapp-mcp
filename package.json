@@ -1,7 +1,7 @@
 {
   "name": "dingtalk-dev-mcp",
   "version": "0.2.0",
-  "description": "Local stdio MCP Server and Skill for native DingTalk Mini Program development (Phase 1 + Phase 2 Web Simulator)",
+  "description": "Local stdio MCP Server and Skill for native DingTalk Mini Program development (static analysis, build, headless simulator automation, preview/upload)",
   "type": "module",
   "main": "dist/index.js",
   "bin": {
@@ -29,5 +29,24 @@
   "optionalDependencies": {
     "dingtalk-miniapp-opensdk": "^1.0.8",
     "minidev": "^2.2.5"
+  },
+  "license": "MIT",
+  "keywords": [
+    "mcp",
+    "model-context-protocol",
+    "dingtalk",
+    "miniprogram",
+    "minidev",
+    "ai-agent"
+  ],
+  "files": [
+    "dist",
+    "skills",
+    "README.md",
+    "LICENSE"
+  ],
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/<your-org>/dingtalk-dev-mcp.git"
   }
 }
