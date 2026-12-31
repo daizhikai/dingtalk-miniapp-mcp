@@ -1,4 +1,4 @@
-# dingtalk-dev-mcp Phase 1 设计规范
+# dingtalk-miniapp-mcp Phase 1 设计规范
 
 - **日期**：2026-12-31
 - **适用范围**：原生钉钉小程序（AXML / ACSS / JS / JSON）本地开发、诊断、预览与上传闭环
@@ -13,7 +13,7 @@
 钉钉小程序开发者工具已合并入支付宝「小程序开发者工具」，阿里/钉钉官方并未提供类似微信 `miniprogram-automator` 的官方模拟器 UI 自动化接口，且本地研发（`minidev`）与钉钉开放平台发版（`dingtalk-miniapp-opensdk` / `ding`）分属两套工具链与鉴权体系。
 
 ### 1.2 Phase 1 目标
-构建一套低耦合、可离线验证、可直接接入主流本地 AI 编程助手（Claude Code / Cursor / Antigravity 等）的 `dingtalk-dev-mcp` Phase 1 工具链，打通原生钉钉小程序的核心闭环：
+构建一套低耦合、可离线验证、可直接接入主流本地 AI 编程助手（Claude Code / Cursor / Antigravity 等）的 `dingtalk-miniapp-mcp` Phase 1 工具链，打通原生钉钉小程序的核心闭环：
 1. 环境与项目配置自检（Node / IDE / `minidev` / `dingtalk-miniapp-opensdk` / `ding` / 凭据就绪态）
 2. 零外部依赖的原生钉钉小程序静态分析（页面四件套、JSON 合法性、组件引用、分包与体积）
 3. 唤起桌面小程序开发者工具打开项目（`dingtalk-biz` 等项目类型）
@@ -76,7 +76,7 @@ MCP Client (Claude Code / Cursor / Antigravity)
 ### 2.3 仓库目录结构
 
 ```text
-dingtalk-dev-mcp/
+dingtalk-miniapp-mcp/
 ├── package.json
 ├── tsconfig.json
 ├── vitest.config.ts
@@ -84,7 +84,7 @@ dingtalk-dev-mcp/
 ├── docs/
 │   └── superpowers/
 │       └── specs/
-│           └── 2026-12-31-dingtalk-dev-mcp-phase1-design.md
+│           └── 2026-12-31-dingtalk-miniapp-mcp-phase1-design.md
 ├── src/
 │   ├── index.ts                      # 可执行入口：创建 McpServer 并绑定 StdioServerTransport + 信号清理
 │   ├── server.ts                     # createServer(deps?) 工厂函数（支持测试依赖注入）

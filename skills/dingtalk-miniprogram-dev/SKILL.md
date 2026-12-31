@@ -1,11 +1,11 @@
 ---
 name: dingtalk-miniprogram-dev
-description: 原生钉钉小程序（AXML/ACSS/JS/JSON）本地开发、静态诊断、编译构建、无头 Web 模拟器 UI 交互与截屏验收、运行时日志排错、真机预览与代码上传 SOP。在使用 dingtalk-dev-mcp 工具开发或调试钉钉小程序时必须加载并遵循本指南。
+description: 原生钉钉小程序（AXML/ACSS/JS/JSON）本地开发、静态诊断、编译构建、无头 Web 模拟器 UI 交互与截屏验收、运行时日志排错、真机预览与代码上传 SOP。在使用 dingtalk-miniapp-mcp 工具开发或调试钉钉小程序时必须加载并遵循本指南。
 ---
 
-# 原生钉钉小程序开发与调试 SOP（配合 `dingtalk-dev-mcp`）
+# 原生钉钉小程序开发与调试 SOP（配合 `dingtalk-miniapp-mcp`）
 
-本 Skill 与 `dingtalk-dev-mcp`（瘦 MCP Server）配套使用，固化标准调用顺序、参数速查、排错策略与能力边界。
+本 Skill 与 `dingtalk-miniapp-mcp`（瘦 MCP Server）配套使用，固化标准调用顺序、参数速查、排错策略与能力边界。
 
 ---
 

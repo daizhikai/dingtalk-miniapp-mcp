@@ -1,8 +1,8 @@
-# dingtalk-dev-mcp Phase 1 Implementation Plan
+# dingtalk-miniapp-mcp Phase 1 Implementation Plan
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
-**Goal:** Build `dingtalk-dev-mcp` Phase 1 — a local `stdio` MCP Server (8 aggregated tools) with subprocess-isolated `minidev` and `dingtalk-miniapp-opensdk` adapters, zero-dependency static analyzer, explicit `127.0.0.1` runtime Log Bridge, companion fat Skill (`skills/dingtalk-miniprogram-dev/SKILL.md`), native DingTalk mini-program fixture, and full Vitest unit/adapter/MCP-protocol test coverage.
+**Goal:** Build `dingtalk-miniapp-mcp` Phase 1 — a local `stdio` MCP Server (8 aggregated tools) with subprocess-isolated `minidev` and `dingtalk-miniapp-opensdk` adapters, zero-dependency static analyzer, explicit `127.0.0.1` runtime Log Bridge, companion fat Skill (`skills/dingtalk-miniprogram-dev/SKILL.md`), native DingTalk mini-program fixture, and full Vitest unit/adapter/MCP-protocol test coverage.
 
 **Architecture:** Four-layer decoupled TypeScript ESM architecture: (1) thin Tool Layer exposing 8 high-cohesion MCP tools returning a uniform JSON envelope; (2) pure Core Services (`ProjectConfigResolver`, `StaticAnalyzer`, `LogStore`, `LogCollector`, `LogBridgeManager`, `SessionManager`); (3) subprocess-isolated Adapters + Workers (`minidev-worker`, `dingtalk-worker`) communicating over Node IPC with stdout/stderr strictly redirected into `LogStore` so MCP `stdio` JSON-RPC is never polluted; (4) fat Skill SOP guiding AI tool order and safety rules.
 
@@ -62,13 +62,13 @@
 `package.json`:
 ```json
 {
-  "name": "dingtalk-dev-mcp",
+  "name": "dingtalk-miniapp-mcp",
   "version": "0.1.0",
   "description": "Local stdio MCP Server and Skill for native DingTalk Mini Program development (Phase 1)",
   "type": "module",
   "main": "dist/index.js",
   "bin": {
-    "dingtalk-dev-mcp": "dist/index.js"
+    "dingtalk-miniapp-mcp": "dist/index.js"
   },
   "engines": {
     "node": ">=18.0.0"
@@ -2002,7 +2002,7 @@ export class LogBridgeManager {
   }
 
   generateSnippet(ingestUrl: string, sessionToken: string): string {
-    return `/* AUTO-GENERATED DEV-ONLY LOG BRIDGE by dingtalk-dev-mcp. DO NOT SHIP TO PRODUCTION. */
+    return `/* AUTO-GENERATED DEV-ONLY LOG BRIDGE by dingtalk-miniapp-mcp. DO NOT SHIP TO PRODUCTION. */
 (function () {
   if (typeof globalThis !== 'undefined' && globalThis.__DINGTALK_DEV_MCP_BRIDGE__) {
     return;
@@ -4323,7 +4323,7 @@ export function createServer(deps: CreateServerDeps = {}): {
   };
 
   const server = new McpServer({
-    name: 'dingtalk-dev-mcp',
+    name: 'dingtalk-miniapp-mcp',
     version: '0.1.0',
   });
 
@@ -4364,7 +4364,7 @@ async function main(): Promise<void> {
 }
 
 main().catch((err) => {
-  console.error('[dingtalk-dev-mcp] fatal startup error:', err);
+  console.error('[dingtalk-miniapp-mcp] fatal startup error:', err);
   process.exit(1);
 });
 ```

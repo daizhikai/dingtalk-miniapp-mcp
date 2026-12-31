@@ -1,11 +1,11 @@
 {
-  "name": "dingtalk-dev-mcp",
+  "name": "dingtalk-miniapp-mcp",
   "version": "0.2.0",
   "description": "Local stdio MCP Server and Skill for native DingTalk Mini Program development (static analysis, build, headless simulator automation, preview/upload)",
   "type": "module",
   "main": "dist/index.js",
   "bin": {
-    "dingtalk-dev-mcp": "dist/index.js"
+    "dingtalk-miniapp-mcp": "dist/index.js"
   },
   "engines": {
     "node": ">=18.0.0"
@@ -48,6 +48,6 @@
   ],
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/<your-org>/dingtalk-dev-mcp.git"
+    "url": "git+https://github.com/<your-org>/dingtalk-miniapp-mcp.git"
   }
 }

@@ -1,4 +1,4 @@
-# dingtalk-dev-mcp
+# dingtalk-miniapp-mcp
 
 **English** | [简体中文](README.zh-CN.md)
 
@@ -30,9 +30,9 @@ npm run build
 ```json
 {
   "mcpServers": {
-    "dingtalk-dev-mcp": {
+    "dingtalk-miniapp-mcp": {
       "command": "node",
-      "args": ["/absolute/path/to/dingtalk-dev-mcp/dist/index.js"],
+      "args": ["/absolute/path/to/dingtalk-miniapp-mcp/dist/index.js"],
       "env": {
         "DINGTALK_MINIAPP_ID": "your MiniApp id",
         "DINGTALK_TOKEN": "your Open Platform token"
@@ -91,8 +91,8 @@ npm run test:e2e:simulator   # real headless Chrome + minidev simulator
 
 ## Docs
 
-- Phase 1 design: [docs/design/2026-12-31-dingtalk-dev-mcp-phase1-design.md](docs/design/2026-12-31-dingtalk-dev-mcp-phase1-design.md)
-- Phase 2 design: [docs/design/2026-12-31-dingtalk-dev-mcp-phase2-design.md](docs/design/2026-12-31-dingtalk-dev-mcp-phase2-design.md)
+- Phase 1 design: [docs/design/2026-12-31-dingtalk-miniapp-mcp-phase1-design.md](docs/design/2026-12-31-dingtalk-miniapp-mcp-phase1-design.md)
+- Phase 2 design: [docs/design/2026-12-31-dingtalk-miniapp-mcp-phase2-design.md](docs/design/2026-12-31-dingtalk-miniapp-mcp-phase2-design.md)
 - Implementation plans (history): [docs/plans/](docs/plans/)
 - Skill: [skills/dingtalk-miniprogram-dev/SKILL.md](skills/dingtalk-miniprogram-dev/SKILL.md)
 

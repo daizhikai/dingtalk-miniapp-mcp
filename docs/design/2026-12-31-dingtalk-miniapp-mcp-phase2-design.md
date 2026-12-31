@@ -1,7 +1,7 @@
-# dingtalk-dev-mcp Phase 2 设计规范（Web 模拟器 UI 自动化与 `dd.*` Mock）
+# dingtalk-miniapp-mcp Phase 2 设计规范（Web 模拟器 UI 自动化与 `dd.*` Mock）
 
 - **日期**：2026-12-31
-- **前置依赖**：Phase 1（[2026-12-31-dingtalk-dev-mcp-phase1-design.md](./2026-12-31-dingtalk-dev-mcp-phase1-design.md)）
+- **前置依赖**：Phase 1（[2026-12-31-dingtalk-miniapp-mcp-phase1-design.md](./2026-12-31-dingtalk-miniapp-mcp-phase1-design.md)）
 - **决策依据**：本机 PoC 实测结论（路线 A `minidev.devWebSimulator` + 无头 Chrome CDP 全项通过；路线 B 桌面 Electron IDE 强改调试端口且强依赖登录弹窗，已放弃）
 
 ---

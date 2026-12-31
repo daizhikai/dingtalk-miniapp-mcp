@@ -1,4 +1,4 @@
-# dingtalk-dev-mcp
+# dingtalk-miniapp-mcp
 
 [English](README.md) | **简体中文**
 
@@ -32,9 +32,9 @@ npm run build
 ```json
 {
   "mcpServers": {
-    "dingtalk-dev-mcp": {
+    "dingtalk-miniapp-mcp": {
       "command": "node",
-      "args": ["/绝对路径/dingtalk-dev-mcp/dist/index.js"],
+      "args": ["/绝对路径/dingtalk-miniapp-mcp/dist/index.js"],
       "env": {
         "DINGTALK_MINIAPP_ID": "你的钉钉MiniAppId",
         "DINGTALK_TOKEN": "你的钉钉开放平台Token"
@@ -103,8 +103,8 @@ npm run test:e2e:simulator
 
 ## 文档
 
-- Phase 1 设计规范：[docs/design/2026-12-31-dingtalk-dev-mcp-phase1-design.md](docs/design/2026-12-31-dingtalk-dev-mcp-phase1-design.md)
-- Phase 2 设计规范：[docs/design/2026-12-31-dingtalk-dev-mcp-phase2-design.md](docs/design/2026-12-31-dingtalk-dev-mcp-phase2-design.md)
+- Phase 1 设计规范：[docs/design/2026-12-31-dingtalk-miniapp-mcp-phase1-design.md](docs/design/2026-12-31-dingtalk-miniapp-mcp-phase1-design.md)
+- Phase 2 设计规范：[docs/design/2026-12-31-dingtalk-miniapp-mcp-phase2-design.md](docs/design/2026-12-31-dingtalk-miniapp-mcp-phase2-design.md)
 - 配套 Skill：[skills/dingtalk-miniprogram-dev/SKILL.md](skills/dingtalk-miniprogram-dev/SKILL.md)
 - 实现计划（历史记录）：[docs/plans/](docs/plans/)
 

@@ -41,7 +41,7 @@ export class LogBridgeManager {
   }
 
   generateSnippet(ingestUrl: string, sessionToken: string): string {
-    return `/* AUTO-GENERATED DEV-ONLY LOG BRIDGE by dingtalk-dev-mcp. DO NOT SHIP TO PRODUCTION. */
+    return `/* AUTO-GENERATED DEV-ONLY LOG BRIDGE by dingtalk-miniapp-mcp. DO NOT SHIP TO PRODUCTION. */
 (function () {
   if (typeof globalThis !== 'undefined' && globalThis.__DINGTALK_DEV_MCP_BRIDGE__) {
     return;
@@ -149,7 +149,7 @@ export class LogBridgeManager {
     const corpId = options.corpId ?? 'ding-mock-corp-id';
     const userInfo = options.userInfo ?? { userId: 'mock-user-001', name: 'Mock Developer' };
 
-    return `/* AUTO-GENERATED DEV-ONLY DD.* MOCK by dingtalk-dev-mcp. DO NOT SHIP TO PRODUCTION. */
+    return `/* AUTO-GENERATED DEV-ONLY DD.* MOCK by dingtalk-miniapp-mcp. DO NOT SHIP TO PRODUCTION. */
 (function () {
   var root = typeof globalThis !== 'undefined' ? globalThis : (typeof self !== 'undefined' ? self : this);
   if (root && typeof root.dd !== 'undefined') {

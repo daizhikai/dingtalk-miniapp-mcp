@@ -50,7 +50,7 @@ export function createServer(deps: CreateServerDeps = {}): {
   };
 
   const server = new McpServer({
-    name: 'dingtalk-dev-mcp',
+    name: 'dingtalk-miniapp-mcp',
     version: '0.2.0',
   });
 

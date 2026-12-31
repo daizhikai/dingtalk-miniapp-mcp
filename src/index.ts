@@ -23,6 +23,6 @@ async function main(): Promise<void> {
 }
 
 main().catch((err) => {
-  console.error('[dingtalk-dev-mcp] fatal startup error:', err);
+  console.error('[dingtalk-miniapp-mcp] fatal startup error:', err);
   process.exit(1);
 });
