@@ -237,7 +237,7 @@ export class IsolatedSimulatorAdapter implements SimulatorAdapter {
   }
 
   async screenshot(
-    options: { fullFrame?: boolean; savePath?: string } = {},
+    options: { clipMode?: 'phone' | 'page' | 'full'; fullFrame?: boolean; savePath?: string } = {},
   ): Promise<SimulatorActionResult<SimulatorScreenshotResult>> {
     if (!this.status().running) {
       return {
@@ -246,10 +246,12 @@ export class IsolatedSimulatorAdapter implements SimulatorAdapter {
         errorMessage: 'Web 模拟器尚未启动，请先调用 ding_simulator(action: "start")',
       };
     }
+    const clipMode = options.clipMode ?? (options.fullFrame ? 'full' : 'phone');
     return this.sendCommand<SimulatorScreenshotResult>(
       'screenshot',
       {
-        fullFrame: options.fullFrame ?? false,
+        clipMode,
+        fullFrame: clipMode === 'full',
         savePath: options.savePath,
       },
       20_000,

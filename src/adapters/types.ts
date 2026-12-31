@@ -164,6 +164,7 @@ export interface SimulatorAdapter {
     options: SimulatorInteractOptions,
   ): Promise<SimulatorActionResult<SimulatorInteractResult>>;
   screenshot(options?: {
+    clipMode?: 'phone' | 'page' | 'full';
     fullFrame?: boolean;
     savePath?: string;
   }): Promise<SimulatorActionResult<SimulatorScreenshotResult>>;

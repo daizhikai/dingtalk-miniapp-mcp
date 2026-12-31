@@ -16,12 +16,16 @@ export function registerSimulatorTool(server: McpServer, ctx: ToolContext): void
         page: z.string().optional().describe('可选：启动入口页面路径，如 pages/index/index'),
         pageQuery: z.string().optional().describe('可选：启动页面参数，如 id=1&from=test'),
         chromePath: z.string().optional().describe('可选：显式指定 Chrome / Chromium 可执行文件路径'),
-        fullFrame: z.boolean().optional().describe('仅 screenshot 有效：false(默认) 仅裁切手机视口，true 截完整模拟器窗口'),
+        clipMode: z
+          .enum(['phone', 'page', 'full'])
+          .optional()
+          .describe('仅 screenshot 有效：phone(默认，含顶栏导航+页面+底栏TabBar完整手机视图)、page(仅内层页面区)、full(含右侧DevTools整窗)'),
+        fullFrame: z.boolean().optional().describe('兼容参数：true 等效于 clipMode="full"'),
         savePath: z.string().optional().describe('仅 screenshot 有效：自定义 PNG 保存路径'),
         timeoutMs: z.number().int().positive().optional().describe('仅 start 有效：启动超时毫秒数，默认 60000'),
       },
     },
-    async ({ action, projectPath, page, pageQuery, chromePath, fullFrame, savePath, timeoutMs }) => {
+    async ({ action, projectPath, page, pageQuery, chromePath, clipMode, fullFrame, savePath, timeoutMs }) => {
       const started = Date.now();
       if (action === 'status') {
         return okResult('ding_simulator', ctx.simulator.status(), Date.now() - started);
@@ -47,7 +51,7 @@ export function registerSimulatorTool(server: McpServer, ctx: ToolContext): void
       }
 
       if (action === 'screenshot') {
-        const res = await ctx.simulator.screenshot({ fullFrame, savePath });
+        const res = await ctx.simulator.screenshot({ clipMode, fullFrame, savePath });
         if (!res.ok || !res.data) {
           return errorResult(
             'ding_simulator',

@@ -18,7 +18,7 @@ description: 原生钉钉小程序（AXML/ACSS/JS/JSON）本地开发、静态�
 | `ding_project_open` | 唤起统一版「小程序开发者工具」打开项目 | `projectPath`, `projectType?` (默认 `dingtalk-biz`), `lite?`, `appPath?` |
 | `ding_compile` | 隔离子进程执行 `minidev build`，返回结构化构建结果 | `projectPath`, `output?`, `minify?`, `timeoutMs?` |
 | `ding_dev_server` | 管理 `minidev dev` 热更新会话并持续采集构建日志 | `action: start \| stop \| status`, `projectPath?` |
-| `ding_simulator` | 管理无头 Web 模拟器（`minidev.devWebSimulator` + Chrome CDP），支持启停、刷新与纯手机视口截屏（返回图像块） | `action: start \| stop \| status \| reload \| screenshot`, `projectPath?`, `page?`, `pageQuery?`, `fullFrame?`, `savePath?` |
+| `ding_simulator` | 管理无头 Web 模拟器（`minidev.devWebSimulator` + Chrome CDP），支持启停、刷新与截屏（默认 `clipMode: "phone"` 含顶栏导航+页面+底栏 TabBar，支持 `"page"` / `"full"`） | `action: start \| stop \| status \| reload \| screenshot`, `projectPath?`, `page?`, `pageQuery?`, `clipMode?`, `savePath?` |
 | `ding_snapshot` | 提取当前 Web 模拟器小程序页面的语义快照（路由、可见文本、带 `ref` 编号的可交互元素、`axTree`） | `maxElements?`, `includeAxTree?` |
 | `ding_interact` | 在 Web 模拟器中执行真实触控点击（`tap`）、输入（`input`）、清空（`clear`）与滚动（`scroll`），默认返回最新快照 | `action: tap \| input \| clear \| scroll`, `ref?` / `selector?` / `text?`, `value?`, `deltaY?`, `waitAfterMs?`, `returnSnapshot?` |
 | `ding_logs` | 查询、智能聚类分析或清空构建日志（`build`）与运行时日志（`runtime`，含模拟器自动采集的控制台/异常） | `action: get \| analyze \| clear`, `source?`, `level?`, `keyword?`, `limit?` |

@@ -701,23 +701,54 @@ async function handleInteract(id: string, payload: Record<string, unknown>): Pro
   }
 }
 
+async function getPhonePanelClip(): Promise<SimulatorRect | undefined> {
+  if (!cdp) return undefined;
+  const evalRes = await cdp.send<{ result?: { value?: SimulatorRect | null } }>('Runtime.evaluate', {
+    expression: `(() => {
+      for (const ifr of document.querySelectorAll('iframe')) {
+        const src = ifr.src || '';
+        const name = ifr.name || '';
+        if (src.includes('/lyra/index.html') || name.includes('lyra')) {
+          const r = ifr.getBoundingClientRect();
+          if (r.width > 100 && r.height > 200) {
+            return { x: r.left, y: r.top, width: r.width, height: r.height };
+          }
+        }
+      }
+      return null;
+    })()`,
+    returnByValue: true,
+  });
+  return evalRes.result?.value ?? undefined;
+}
+
 async function handleScreenshot(id: string, payload: Record<string, unknown>): Promise<void> {
   if (!cdp) {
     send({ id, type: 'result', ok: false, errorCode: 'SIMULATOR_NOT_RUNNING', errorMessage: '模拟器尚未启动' });
     return;
   }
   try {
-    const fullFrame = Boolean(payload.fullFrame);
+    const clipMode =
+      payload.clipMode === 'page' || payload.clipMode === 'full' || payload.clipMode === 'phone'
+        ? payload.clipMode
+        : payload.fullFrame
+          ? 'full'
+          : 'phone';
     const savePath =
       typeof payload.savePath === 'string' && payload.savePath.trim()
         ? path.resolve(payload.savePath)
         : path.join(os.tmpdir(), `dingtalk-sim-${Date.now()}.png`);
 
     let clip: SimulatorRect | undefined;
-    if (!fullFrame) {
+    if (clipMode === 'phone') {
+      clip = await getPhonePanelClip();
+      if (!clip) {
+        const { frame } = await resolveActivePageFrame();
+        clip = (await getPageFrameOffset(frame.name)).clip;
+      }
+    } else if (clipMode === 'page') {
       const { frame } = await resolveActivePageFrame();
-      const offset = await getPageFrameOffset(frame.name);
-      clip = offset.clip;
+      clip = (await getPageFrameOffset(frame.name)).clip;
     }
 
     const shot = await cdp.send<{ data: string }>('Page.captureScreenshot', {
