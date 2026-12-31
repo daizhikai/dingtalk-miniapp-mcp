@@ -492,8 +492,26 @@ async function handleStart(id: string, payload: Record<string, unknown>): Promis
             : typeStr === 'debug'
               ? 'debug'
               : 'info';
-      const args = Array.isArray(p.args) ? (p.args as Array<{ value?: unknown; description?: string }>) : [];
-      const msg = args.map((a) => (a.value !== undefined ? String(a.value) : a.description ?? '')).join(' ');
+      const args = Array.isArray(p.args)
+        ? (p.args as Array<{
+            value?: unknown;
+            description?: string;
+            preview?: { properties?: Array<{ name?: string; value?: string }> };
+          }>)
+        : [];
+      const msg = args
+        .map((a) => {
+          if (a.value !== undefined) return String(a.value);
+          if (a.preview?.properties?.length) {
+            const props = a.preview.properties
+              .slice(0, 8)
+              .map((prop) => `${prop.name}: ${prop.value}`)
+              .join(', ');
+            return `{ ${props} }`;
+          }
+          return a.description ?? '';
+        })
+        .join(' ');
       if (msg) {
         send({ id: activeCommandId, type: 'event', level, message: `[simulator] ${msg}` });
       }
