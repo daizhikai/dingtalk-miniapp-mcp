@@ -187,8 +187,8 @@ afterEach(async () => {
   await Promise.all(tempDirs.splice(0).map((d) => fs.rm(d, { recursive: true, force: true })));
 });
 
-describe('MCP Server in-memory integration (all 11 tools)', () => {
-  it('registers all 11 tools and completes Phase 1 + Phase 2 workflow including dd-mock upload guard', async () => {
+describe('MCP Server in-memory integration (all 14 tools)', () => {
+  it('registers all 14 tools and completes Phase 1 + Phase 2 workflow including dd-mock upload guard', async () => {
     const projectDir = await copyFixtureToTemp();
     const { server, shutdown } = createServer(createMockDeps());
     const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
@@ -206,9 +206,12 @@ describe('MCP Server in-memory integration (all 11 tools)', () => {
         'ding_interact',
         'ding_log_bridge',
         'ding_logs',
+        'ding_mock',
+        'ding_network',
         'ding_project_analyze',
         'ding_project_open',
         'ding_release',
+        'ding_scenario',
         'ding_simulator',
         'ding_snapshot',
       ]);

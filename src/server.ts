@@ -11,6 +11,7 @@ import type {
 } from './adapters/types.js';
 import { LogBridgeManager } from './core/log-bridge.js';
 import { LogCollector } from './core/log-collector.js';
+import { NetworkStore } from './core/network-store.js';
 import { LogStore } from './core/log-store.js';
 import { SessionManager } from './core/session-manager.js';
 import type { ToolContext } from './tools/context.js';
@@ -33,17 +34,28 @@ export function createServer(deps: CreateServerDeps = {}): {
   const envProbe = deps.envProbe ?? new DefaultEnvironmentProbe();
   const minidev = deps.minidev ?? new IsolatedMinidevAdapter(logStore);
   const dingtalk = deps.dingtalk ?? new IsolatedDingtalkAdapter(logStore);
-  const simulator = deps.simulator ?? new IsolatedSimulatorAdapter(logStore);
-  const logCollector = new LogCollector(logStore);
+  const network = new NetworkStore(logStore);
+  const simulator = deps.simulator ?? new IsolatedSimulatorAdapter(logStore, network);
+  const logCollector = new LogCollector(logStore, network);
   const logBridge = new LogBridgeManager();
   const sessions = new SessionManager(minidev);
 
+  let tail = Promise.resolve();
   const context: ToolContext = {
+    serialize(work) {
+      const result = tail.then(work);
+      tail = result.then(
+        () => {},
+        () => {},
+      );
+      return result;
+    },
     envProbe,
     minidev,
     dingtalk,
     simulator,
     logStore,
+    network,
     logCollector,
     logBridge,
     sessions,

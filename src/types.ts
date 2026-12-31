@@ -7,8 +7,12 @@ export type ErrorCode =
   | 'SDK_ERROR'
   | 'TIMEOUT'
   | 'COLLECTOR_NOT_RUNNING'
+  | 'BRIDGE_CHECK_FAILED'
   | 'BRIDGE_PRESENT_ON_UPLOAD'
   | 'SIMULATOR_NOT_RUNNING'
+  | 'STALE_REF'
+  | 'AMBIGUOUS_ELEMENT'
+  | 'NOT_ACTIONABLE'
   | 'ELEMENT_NOT_FOUND'
   | 'CHROME_NOT_FOUND';
 
@@ -40,6 +44,7 @@ export type LogSource = 'build' | 'runtime';
 export type LogLevel = 'debug' | 'info' | 'warn' | 'error';
 
 export interface LogEntry {
+  requestId?: string;
   id: number;
   timestamp: string;
   source: LogSource;
@@ -97,14 +102,36 @@ export interface SimulatorElement {
   rect: SimulatorRect;
 }
 
+export type MeasuredDevice = import('./core/device.js').Device & {
+  viewport: SimulatorRect & { dpr: number; renderWidth: number; renderHeight: number };
+};
 export interface SimulatorSnapshot {
+  device?: MeasuredDevice;
+  mounted?: boolean;
+  version?: string;
   pageRoute: string;
   textContent: string;
   elements: SimulatorElement[];
   axTree?: Array<{ role: string; name: string }>;
 }
 
+export interface WaitCondition {
+  route?: string;
+  selector?: string;
+  text?: string;
+  hidden?: boolean;
+  timeoutMs?: number;
+}
 export interface SimulatorStatus {
+  device?: MeasuredDevice;
+  sessionId?: string;
+  buildPhase?: 'compiling' | 'done' | 'error';
+  ready?: boolean;
+  buildOwner?: 'simulator';
+  compiledAt?: string;
+  rebuiltAt?: string;
+  hmrAt?: string;
+  buildError?: string;
   running: boolean;
   projectPath?: string;
   simulatorUrl?: string;
@@ -114,6 +141,9 @@ export interface SimulatorStatus {
 }
 
 export interface SimulatorScreenshotResult {
+  device?: MeasuredDevice;
+  pixelWidth?: number;
+  pixelHeight?: number;
   filePath: string;
   bytes: number;
   clipped: boolean;

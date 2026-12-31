@@ -1,3 +1,4 @@
+import { diagnosticLabel } from '../utils/diagnostic.js';
 import crypto from 'node:crypto';
 import http from 'node:http';
 import type { AddressInfo } from 'node:net';
@@ -10,6 +11,7 @@ const VALID_LEVELS = new Set<LogLevel>(['debug', 'info', 'warn', 'error']);
 
 export interface CollectorStartInfo {
   running: true;
+  sessionId?: string;
   host: string;
   port: number;
   ingestUrl: string;
@@ -20,6 +22,7 @@ export interface CollectorStartInfo {
 
 export interface CollectorStatus {
   running: boolean;
+  sessionId?: string;
   host?: string;
   port?: number;
   ingestUrl?: string;
@@ -35,7 +38,11 @@ export class LogCollector {
   private sessionToken?: string;
   private receivedCount = 0;
 
-  constructor(logStore: LogStore) {
+  private sessionId?: string;
+  constructor(
+    logStore: LogStore,
+    private network?: import('./network-store.js').NetworkStore,
+  ) {
     this.logStore = logStore;
   }
 
@@ -44,6 +51,7 @@ export class LogCollector {
     const urlHost = this.host === '0.0.0.0' ? '127.0.0.1' : this.host;
     return {
       running: true,
+      sessionId: this.sessionId,
       host: this.host,
       port: this.port,
       ingestUrl: `http://${urlHost}:${this.port}/ingest`,
@@ -60,6 +68,7 @@ export class LogCollector {
     }
     return {
       running: true,
+      sessionId: this.sessionId,
       host: active.host,
       port: active.port,
       ingestUrl: active.ingestUrl,
@@ -128,20 +137,41 @@ export class LogCollector {
         const rawLevel = typeof parsed.level === 'string' ? (parsed.level as LogLevel) : 'info';
         const level: LogLevel = VALID_LEVELS.has(rawLevel) ? rawLevel : 'info';
         const message =
-          typeof parsed.message === 'string'
-            ? parsed.message
-            : JSON.stringify(parsed.message ?? '');
+          typeof parsed.message === 'string' ? parsed.message : JSON.stringify(parsed.message ?? '');
 
-        this.logStore.append(
-          {
-            source: 'runtime',
-            level,
-            category: typeof parsed.category === 'string' ? parsed.category : 'runtime',
-            message,
-            data: parsed.data,
-          },
-          [activeToken],
-        );
+        if (this.sessionToken !== activeToken || !this.sessionId) {
+          res.statusCode = 403;
+          res.end();
+          return;
+        }
+        const observation = parsed.data as Record<string, unknown> | undefined;
+        if (parsed.category === 'network' && typeof observation?.path === 'string' && this.network) {
+          const durationMs = Math.max(0, Math.min(900000, Number(observation.durationMs) || 0));
+          this.network.append(this.sessionId, {
+            source: 'bridge',
+            started: Date.now() - durationMs,
+            durationMs,
+            path: observation.path,
+            method: String(observation.method ?? 'GET'),
+            status: Number(observation.status) || undefined,
+            failure: observation.failed && !(Number(observation.status) >= 400) ? 'transport' : undefined,
+          });
+        } else
+          this.logStore.append(
+            {
+              source: 'runtime',
+              level,
+              category:
+                parsed.category === 'console'
+                  ? 'console'
+                  : parsed.category === 'app.onError'
+                    ? 'app.onError'
+                    : 'runtime',
+              sessionId: this.sessionId,
+              message: diagnosticLabel(message),
+            },
+            [activeToken],
+          );
         this.receivedCount += 1;
         res.statusCode = 202;
         res.setHeader('Content-Type', 'application/json');
@@ -163,6 +193,7 @@ export class LogCollector {
     const port = options.port ?? 0;
     const sessionToken = crypto.randomBytes(16).toString('hex');
     this.sessionToken = sessionToken;
+    this.sessionId = crypto.randomUUID();
 
     const server = http.createServer((req, res) => {
       this.handleRequest(req, res);
@@ -178,6 +209,7 @@ export class LogCollector {
       });
     } catch (err) {
       this.sessionToken = undefined;
+      this.sessionId = undefined;
       throw err;
     }
 
@@ -196,6 +228,7 @@ export class LogCollector {
     this.host = undefined;
     this.port = undefined;
     this.sessionToken = undefined;
+    this.sessionId = undefined;
     await new Promise<void>((resolve) => srv.close(() => resolve()));
   }
 }

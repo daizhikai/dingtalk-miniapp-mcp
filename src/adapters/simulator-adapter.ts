@@ -1,14 +1,10 @@
+import { diagnosticLabel } from '../utils/diagnostic.js';
 import { fork, type ChildProcess } from 'node:child_process';
 import crypto from 'node:crypto';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { LogStore } from '../core/log-store.js';
-import type {
-  ErrorCode,
-  SimulatorScreenshotResult,
-  SimulatorSnapshot,
-  SimulatorStatus,
-} from '../types.js';
+import type { ErrorCode, SimulatorScreenshotResult, SimulatorSnapshot, SimulatorStatus } from '../types.js';
 import type { WorkerToParentMessage } from '../workers/protocol.js';
 import type {
   SimulatorActionResult,
@@ -32,7 +28,10 @@ export class IsolatedSimulatorAdapter implements SimulatorAdapter {
   private pending = new Map<string, PendingRequest>();
   private cachedStatus: SimulatorStatus = { running: false };
 
-  constructor(logStore: LogStore) {
+  constructor(
+    logStore: LogStore,
+    private network?: import('../core/network-store.js').NetworkStore,
+  ) {
     this.logStore = logStore;
   }
 
@@ -48,6 +47,7 @@ export class IsolatedSimulatorAdapter implements SimulatorAdapter {
       return this.child;
     }
 
+    const sessionId = crypto.randomUUID();
     const child = fork(WORKER_PATH, [], {
       stdio: ['ignore', 'pipe', 'pipe', 'ipc'],
       execArgv: [],
@@ -60,10 +60,19 @@ export class IsolatedSimulatorAdapter implements SimulatorAdapter {
       stream.on('data', (chunk: string) => {
         buf += chunk;
         const lines = buf.split(/\r?\n/);
-        buf = lines.pop() ?? '';
+        buf = (lines.pop() ?? '').slice(-4096);
         for (const line of lines) {
-          if (line.trim()) {
-            this.logStore.append({ source: 'build', level, message: line });
+          const endpoint =
+            level === 'warn' &&
+            line.match(/^Debugger listening on (ws:\/\/127\.0\.0\.1:\d+\/[a-f0-9-]+)\s*$/);
+          if (endpoint && child.connected) {
+            child.send({ type: 'endpoint', url: endpoint[1] });
+            continue;
+          }
+          if (/^Debugger (attached|ending|listening)|^For help, see:/.test(line)) continue;
+          const label = diagnosticLabel(line);
+          if (label !== '[message omitted]') {
+            this.logStore.append({ source: 'build', sessionId, level, message: label });
           }
         }
       });
@@ -74,14 +83,18 @@ export class IsolatedSimulatorAdapter implements SimulatorAdapter {
 
     child.on('message', (raw: unknown) => {
       const msg = raw as WorkerToParentMessage;
-      if (!msg) return;
+      if (!msg || child !== this.child) return;
       if (msg.type === 'event') {
+        if (msg.network) {
+          this.network?.append(sessionId, msg.network);
+          return;
+        }
         this.logStore.append({
           source: 'runtime',
+          sessionId,
           level: msg.level,
           category: 'simulator',
           message: msg.message,
-          data: msg.data,
         });
         return;
       }
@@ -89,6 +102,8 @@ export class IsolatedSimulatorAdapter implements SimulatorAdapter {
         const req = this.pending.get(msg.id)!;
         this.pending.delete(msg.id);
         clearTimeout(req.timer);
+        if (msg.ok && msg.data && typeof msg.data === 'object' && 'running' in msg.data)
+          Object.assign(msg.data, { sessionId });
         req.resolve({
           ok: msg.ok,
           data: msg.data,
@@ -100,6 +115,7 @@ export class IsolatedSimulatorAdapter implements SimulatorAdapter {
     });
 
     child.on('exit', (code) => {
+      if (this.child !== child) return;
       this.child = undefined;
       this.cachedStatus = { running: false };
       for (const [id, req] of this.pending.entries()) {
@@ -127,18 +143,24 @@ export class IsolatedSimulatorAdapter implements SimulatorAdapter {
     return new Promise<SimulatorActionResult<T>>((resolve) => {
       const timer = setTimeout(() => {
         this.pending.delete(id);
-        resolve({
-          ok: false,
-          errorCode: 'TIMEOUT' as ErrorCode,
-          errorMessage: `Simulator command "${command}" timed out after ${timeoutMs}ms`,
-        });
+        void this.stop().then(() =>
+          resolve({
+            ok: false,
+            errorCode: 'TIMEOUT' as ErrorCode,
+            errorMessage: `Simulator command "${command}" timed out after ${timeoutMs}ms`,
+          }),
+        );
       }, timeoutMs);
 
       this.pending.set(id, {
         resolve: (res) => resolve(res as SimulatorActionResult<T>),
         timer,
       });
-      child.send({ id, command, payload });
+      child.send({ id, command, payload }, (err) => {
+        if (!err || !this.pending.delete(id)) return;
+        clearTimeout(timer);
+        resolve({ ok: false, errorCode: 'SIMULATOR_NOT_RUNNING', errorMessage: err.message });
+      });
     });
   }
 
@@ -147,11 +169,13 @@ export class IsolatedSimulatorAdapter implements SimulatorAdapter {
       'start',
       {
         projectPath: options.projectPath,
+        device: options.device,
         page: options.page,
         pageQuery: options.pageQuery,
         chromePath: options.chromePath,
+        wait: options.wait,
       },
-      options.timeoutMs ?? 60_000,
+      options.timeoutMs ?? 60_000 + (options.wait?.timeoutMs ?? 0),
     );
     if (res.ok && res.data) {
       this.cachedStatus = res.data;
@@ -169,7 +193,7 @@ export class IsolatedSimulatorAdapter implements SimulatorAdapter {
       return { ok: true, data: { stopped: true } };
     }
 
-    child.send({ type: 'shutdown' });
+    if (child.connected) child.send({ type: 'shutdown' });
     await new Promise<void>((resolve) => {
       const force = setTimeout(() => {
         if (child.exitCode === null) child.kill('SIGKILL');
@@ -180,10 +204,25 @@ export class IsolatedSimulatorAdapter implements SimulatorAdapter {
         resolve();
       });
     });
-    this.child = undefined;
+    if (this.child === child) this.child = undefined;
     return { ok: true, data: { stopped: true } };
   }
 
+  async control(command: string, payload: Record<string, unknown>): Promise<SimulatorActionResult> {
+    if (!this.status().running)
+      return { ok: false, errorCode: 'SIMULATOR_NOT_RUNNING', errorMessage: 'Start simulator first' };
+    const wait = payload.wait as { timeoutMs?: number };
+    const res = await this.sendCommand(
+      command,
+      payload,
+      command === 'batch_screenshot' && Array.isArray(payload.devices)
+        ? 30000 + payload.devices.length * (20000 + (wait?.timeoutMs ?? 10000))
+        : (command === 'set_device' || command === 'reset_device' ? 35000 : 20000) +
+            (wait?.timeoutMs ?? 10000),
+    );
+    if (res.ok && command === 'status') this.cachedStatus = res.data as SimulatorStatus;
+    return res;
+  }
   async reload(): Promise<SimulatorActionResult<{ reloaded: boolean }>> {
     if (!this.status().running) {
       return {
@@ -219,9 +258,7 @@ export class IsolatedSimulatorAdapter implements SimulatorAdapter {
     return res;
   }
 
-  async interact(
-    options: SimulatorInteractOptions,
-  ): Promise<SimulatorActionResult<SimulatorInteractResult>> {
+  async interact(options: SimulatorInteractOptions): Promise<SimulatorActionResult<SimulatorInteractResult>> {
     if (!this.status().running) {
       return {
         ok: false,
@@ -232,7 +269,7 @@ export class IsolatedSimulatorAdapter implements SimulatorAdapter {
     return this.sendCommand<SimulatorInteractResult>(
       'interact',
       options as unknown as Record<string, unknown>,
-      25_000,
+      25000 + (options.wait?.timeoutMs ?? 0),
     );
   }
 

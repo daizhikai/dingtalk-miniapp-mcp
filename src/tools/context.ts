@@ -10,6 +10,8 @@ import type { LogStore } from '../core/log-store.js';
 import type { SessionManager } from '../core/session-manager.js';
 
 export interface ToolContext {
+  network: import('../core/network-store.js').NetworkStore;
+  serialize<T>(work: () => Promise<T>): Promise<T>;
   envProbe: EnvironmentProbe;
   minidev: MinidevAdapter;
   dingtalk: DingtalkAdapter;

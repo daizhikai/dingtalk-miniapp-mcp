@@ -26,7 +26,7 @@ function parseJson(res) {
 try {
   await client.connect(transport);
   const listed = await client.listTools();
-  assert.equal(listed.tools.length, 11, 'Expected 11 registered MCP tools');
+  assert.equal(listed.tools.length, 14, 'Expected 14 registered MCP tools');
 
   console.log('[E2E 1] Starting headless Web Simulator via ding_simulator...');
   const startEnv = parseJson(
@@ -79,7 +79,7 @@ try {
     await client.callTool({ name: 'ding_simulator', arguments: { action: 'stop' } }),
   );
   assert.equal(stopEnv.ok, true);
-  console.log('[E2E] ALL PHASE 2 LIVE SIMULATOR CHECKS PASSED!');
+  console.log('[E2E] ALL LIVE SIMULATOR CHECKS PASSED!');
 } finally {
   await client.close().catch(() => {});
   await fs.rm(tmpDir, { recursive: true, force: true }).catch(() => {});

@@ -55,9 +55,19 @@ export function registerReleaseTool(server: McpServer, ctx: ToolContext): void {
         );
       }
 
-      if (action === 'upload' && !allowBridgeOnUpload) {
-        const presence = await ctx.logBridge.detectPresence(cfg.projectPath);
-        if (presence.bridgeFileExists || presence.ddMockFileExists || presence.appJsReferenceLines.length > 0) {
+      if (action === 'upload') {
+        const presence = await ctx.logBridge.detectPresence(cfg.projectPath).catch(() => undefined);
+        if (!presence) {
+          return errorResult(
+            'ding_release',
+            'BRIDGE_CHECK_FAILED',
+            '无法确认开发脚本及 app.js 引用是否已清理，上传已拦截',
+            Date.now() - started,
+            { remediation: '请检查 app.js 和 .dingtalk-dev-mcp 的文件类型与读取权限后重试' },
+            secrets,
+          );
+        }
+        if (!allowBridgeOnUpload && (presence.bridgeFileExists || presence.ddMockFileExists || presence.appJsReferenceLines.length > 0)) {
           return errorResult(
             'ding_release',
             'BRIDGE_PRESENT_ON_UPLOAD',

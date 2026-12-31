@@ -15,6 +15,7 @@ export type ParentToWorkerMessage = WorkerRequestMessage | WorkerShutdownMessage
 export interface WorkerEventMessage {
   id: string;
   type: 'event';
+  network?: import('../core/network-store.js').Observation;
   level: LogLevel;
   message: string;
   data?: unknown;

@@ -27,6 +27,8 @@ export class CdpClient {
   private readonly pending = new Map<number, PendingCall>();
   private readonly listeners = new Map<string, Array<(params: Record<string, unknown>) => void>>();
   private nextId = 1;
+  // The simulator serializes operations. Bound all CDP reads in one page wait.
+  deadline?: number;
   private closed = false;
 
   constructor(wsUrl: string, factory: CdpSocketFactory = defaultSocketFactory) {
@@ -72,6 +74,7 @@ export class CdpClient {
 
     this.socket.addEventListener('close', () => {
       this.closed = true;
+      for (const listener of this.listeners.get('disconnected') ?? []) listener({});
       for (const [id, call] of this.pending.entries()) {
         clearTimeout(call.timer);
         call.reject(new Error('CDP connection closed'));
@@ -95,6 +98,10 @@ export class CdpClient {
       throw new Error('CDP connection is already closed');
     }
     await this.ready;
+    if (this.deadline !== undefined && !method.startsWith('Fetch.')) {
+      timeoutMs = Math.min(timeoutMs, this.deadline - Date.now());
+      if (timeoutMs <= 0) throw Error('Page wait deadline reached');
+    }
     const id = this.nextId++;
     return new Promise<T>((resolve, reject) => {
       const timer = setTimeout(() => {

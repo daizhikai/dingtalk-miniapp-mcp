@@ -1,3 +1,16 @@
+import { gesture, inside } from './touch.js';
+import type { SimulatorInteractOptions } from '../adapters/types.js';
+import { resolveDevice, type Device, type DeviceInput } from '../core/device.js';
+import { layoutPage } from './device-layout.js';
+import { diagnosticLabel } from '../utils/diagnostic.js';
+import { MockSession } from './mock-session.js';
+import { BrowserNetwork } from './browser-network.js';
+import { LogicNetwork } from './logic-network.js';
+import type { Observation, Profile } from '../core/network-store.js';
+import { randomUUID } from 'node:crypto';
+import { locate, pageVisible, renderedContent } from './page-dom.js';
+import { observeConsole, runtimePages, stopRuntime, setEndpoint } from './mini-runtime.js';
+import type { ErrorCode, WaitCondition } from '../types.js';
 import { spawn, type ChildProcess } from 'node:child_process';
 import fs from 'node:fs/promises';
 import http from 'node:http';
@@ -51,11 +64,18 @@ let currentSimulatorUrl: string | undefined;
 let currentChromePath: string | undefined;
 let startedAt: string | undefined;
 let activeCommandId = 'simulator';
+const mocks = new MockSession();
+let browserNetwork: BrowserNetwork | undefined;
+let logicNetwork: LogicNetwork | undefined;
+function reportNetwork(network: Observation) {
+  if (!closing) send({ id: activeCommandId, type: 'event', level: 'info', message: 'network', network });
+}
 const contextsByFrame = new Map<string, number>();
 let lastElements: SimulatorElement[] = [];
+let lastSnapshot: SimulatorSnapshot | undefined;
 
 function send(msg: WorkerToParentMessage): void {
-  if (typeof process.send === 'function') {
+  if (process.connected && typeof process.send === 'function') {
     process.send(msg);
   }
 }
@@ -85,8 +105,7 @@ async function loadMinidev(): Promise<{ api?: MinidevApiLike; loadError?: string
     const root =
       mod.default && typeof mod.default === 'object' ? (mod.default as Record<string, unknown>) : mod;
     const setSpinner = (mod.setSpinnerEnabled ?? root.setSpinnerEnabled) as
-      | ((enabled: boolean) => void)
-      | undefined;
+      ((enabled: boolean) => void) | undefined;
     if (typeof setSpinner === 'function') setSpinner(false);
 
     for (const c of [mod.minidev, root.minidev, root.default, mod.default, mod]) {
@@ -115,15 +134,159 @@ function flattenFrameTree(node: FrameTreeNode, out: FrameInfo[] = []): FrameInfo
   return out;
 }
 
-async function resolveActivePageFrame(): Promise<{ frame: FrameInfo; contextId?: number }> {
-  if (!cdp) throw new Error('Simulator is not running');
-  const ft = await cdp.send<{ frameTree: FrameTreeNode }>('Page.getFrameTree');
-  const frames = flattenFrameTree(ft.frameTree);
-  const pageFrames = frames.filter((f) => (f.name && f.name.startsWith('/pages/')) || f.url.endsWith('/index.html'));
-  const frame = pageFrames[pageFrames.length - 1] ?? frames[frames.length - 1];
-  return { frame, contextId: contextsByFrame.get(frame.id) };
+let device = resolveDevice();
+let measured: SimulatorStatus['device'];
+async function changeMetrics(next: Device) {
+  if (!cdp) throw Error('Simulator unavailable');
+  lastElements = [];
+  await cdp.send('Emulation.setDeviceMetricsOverride', {
+    width: Math.max(1280, next.width + 400),
+    height: Math.max(900, next.height),
+    mobile: false,
+    deviceScaleFactor: next.dpr,
+    screenWidth: next.width,
+    screenHeight: next.height,
+    screenOrientation: {
+      type: next.orientation + 'Primary',
+      angle: next.orientation === 'portrait' ? 0 : 90,
+    },
+  });
+  device = next;
+  measured = undefined;
 }
-
+async function measure(contextId: number) {
+  const result = await cdp!.send<{ result: { value?: Awaited<ReturnType<typeof layoutPage>> } }>(
+    'Runtime.evaluate',
+    {
+      contextId,
+      expression: '(' + layoutPage.toString() + ')(' + JSON.stringify(device) + ')',
+      awaitPromise: true,
+      returnByValue: true,
+    },
+  );
+  const viewport = result.result.value;
+  if (
+    !viewport ||
+    viewport.width !== device.width ||
+    Math.abs(viewport.dpr - device.dpr) > 0.01 ||
+    Math.abs(viewport.x) > 0.5 ||
+    viewport.y >= device.height ||
+    viewport.y + viewport.renderHeight <= 0 ||
+    viewport.height < 1 ||
+    Math.abs(viewport.renderWidth - device.width) > 1 ||
+    Math.abs(viewport.renderHeight - viewport.height) > 1
+  )
+    throw Error('Lyra viewport not ready ' + JSON.stringify(viewport));
+  const { width, height, dpr, safeArea: s } = device;
+  const screen = {
+    screenWidth: width,
+    screenHeight: height,
+    windowWidth: viewport.width,
+    windowHeight: viewport.height,
+    pixelRatio: dpr,
+    statusBarHeight: s.top,
+    safeArea: {
+      ...s,
+      right: width - s.right,
+      bottom: height - s.bottom,
+      width: width - s.left - s.right,
+      height: height - s.top - s.bottom,
+    },
+    safeAreaInsets: s,
+    deviceOrientation: device.orientation,
+  };
+  if (JSON.stringify(mocks.screen) !== JSON.stringify(screen)) {
+    mocks.screen = screen;
+    await mocks.refresh();
+  }
+  measured = { ...device, viewport };
+}
+async function switchDevice(next: Device, wait: WaitCondition) {
+  await changeMetrics(next);
+  return waitPage(wait);
+}
+async function batch(payload: Record<string, unknown>, wait: WaitCondition) {
+  const original = device;
+  const route = (await resolveActivePageFrame()).frame.name;
+  if (!route) throw Error('No active page route');
+  if (wait.route && normalize(wait.route) !== normalize(route))
+    throw new PageError('INVALID_INPUT', { pageRoute: route }, 'Batch requires the current route');
+  const base = payload.outputDir ? path.resolve(String(payload.outputDir)) : os.tmpdir();
+  await fs.mkdir(base, { recursive: true });
+  const directory = await fs.mkdtemp(path.join(base, 'ding-screens-'));
+  const items = [];
+  let restored = false,
+    restoreError;
+  try {
+    for (const [i, input] of (payload.devices as DeviceInput[]).entries()) {
+      try {
+        const snap = await switchDevice(resolveDevice(input), { ...wait, route });
+        await cdp!.send('Runtime.evaluate', {
+          contextId: (await resolveActivePageFrame()).contextId,
+          expression:
+            'new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(()=>resolve(true))))',
+          awaitPromise: true,
+        });
+        if ((await resolveActivePageFrame()).frame.name !== route) throw Error('Page changed');
+        const clip = await getPhonePanelClip();
+        if (!clip || clip.width !== device.width || clip.height !== device.height)
+          throw Error('Phone panel size mismatch');
+        const filePath = path.join(directory, i + 1 + '-' + device.width + 'x' + device.height + '.png');
+        const png = await capturePng(filePath, clip, true);
+        if ((await resolveActivePageFrame()).frame.name !== route) {
+          await fs.unlink(filePath);
+          throw Error('Page changed');
+        }
+        items.push({ ok: true, device: measured, pageRoute: snap.pageRoute, filePath, ...png.dimensions });
+      } catch (e) {
+        items.push({
+          ok: false,
+          input,
+          pageRoute: (await resolveActivePageFrame().catch(() => undefined))?.frame.name ?? route,
+          activeDevice: measured,
+          error: e instanceof Error ? e.message : String(e),
+        });
+      }
+    }
+  } finally {
+    try {
+      await switchDevice(original, { timeoutMs: 10000 });
+      restored = true;
+    } catch (e) {
+      restoreError = String(e);
+    }
+  }
+  return { directory, items, restored, restoreError, device: measured };
+}
+async function capturePng(filePath: string, clip?: SimulatorRect, exclusive = false) {
+  const shot = await cdp!.send<{ data: string }>('Page.captureScreenshot', {
+    format: 'png',
+    ...(clip ? { clip: { ...clip, scale: 1 } } : {}),
+  });
+  const buf = Buffer.from(shot.data, 'base64');
+  const dimensions = { pixelWidth: buf.readUInt32BE(16), pixelHeight: buf.readUInt32BE(20) };
+  await fs.mkdir(path.dirname(filePath), { recursive: true });
+  await fs.writeFile(filePath, buf, { flag: exclusive ? 'wx' : 'w' });
+  return { dimensions, bytes: buf.length, base64: shot.data };
+}
+async function resolveActivePageFrame() {
+  if (!cdp) throw Error('Not running');
+  const ft = await cdp.send<{ frameTree: FrameTreeNode }>('Page.getFrameTree');
+  for (const frame of flattenFrameTree(ft.frameTree).reverse()) {
+    const contextId = contextsByFrame.get(frame.id);
+    if (!contextId || !frame.name?.startsWith('/')) continue;
+    const response = await cdp.send<{ result: { value?: boolean } }>('Runtime.evaluate', {
+      contextId,
+      expression: '(' + pageVisible.toString() + ')()',
+      returnByValue: true,
+    });
+    if (response.result.value) {
+      await measure(contextId);
+      return { frame, contextId };
+    }
+  }
+  throw Error('No visible miniapp frame');
+}
 async function getPageFrameOffset(
   pageName?: string,
 ): Promise<{ ox: number; oy: number; scaleX: number; scaleY: number; clip?: SimulatorRect }> {
@@ -146,7 +309,7 @@ async function getPageFrameOffset(
           const nextSx = nextW / iw;
           const nextSy = nextH / ih;
           const isTarget = targetName ? ifr.name === targetName : Boolean(ifr.name && ifr.name.startsWith('/pages/'));
-          if (isTarget) {
+          if (isTarget && doc.elementFromPoint(r.left+r.width/2,r.top+r.height/2)===ifr) {
             return {
               ox: nextOx,
               oy: nextOy,
@@ -161,7 +324,7 @@ async function getPageFrameOffset(
               if (nested) return nested;
             }
           } catch {}
-          if (!fallback && nextW > 200 && nextH > 300) {
+          if (!targetName && !fallback && nextW > 200 && nextH > 300) {
             fallback = {
               ox: nextOx,
               oy: nextOy,
@@ -180,13 +343,18 @@ async function getPageFrameOffset(
   return evalRes.result?.value ?? { ox: 0, oy: 0, scaleX: 1, scaleY: 1 };
 }
 
-async function captureSnapshot(maxElements = 80, includeAxTree = true): Promise<SimulatorSnapshot> {
+async function captureSnapshot(
+  maxElements = 80,
+  includeAxTree = true,
+  publish = true,
+): Promise<SimulatorSnapshot> {
   if (!cdp) throw new Error('Simulator is not running');
   const { frame, contextId } = await resolveActivePageFrame();
   const { ox, oy, scaleX, scaleY } = await getPageFrameOffset(frame.name);
 
+  const version = randomUUID();
   const evalRes = await cdp.send<{
-    result?: { value?: { textContent: string; elements: SimulatorElement[] } };
+    result?: { value?: { mounted: boolean; textContent: string; elements: SimulatorElement[] } };
   }>('Runtime.evaluate', {
     ...(contextId !== undefined ? { contextId } : {}),
     expression: `(() => {
@@ -196,9 +364,11 @@ async function captureSnapshot(maxElements = 80, includeAxTree = true): Promise<
       const SY = ${scaleY};
       const MAX = ${Math.min(Math.max(maxElements, 1), 300)};
       const root = document.getElementById('__react-content') || document.body;
-      const textContent = (root ? root.innerText : '').trim().slice(0, 4000);
+      const rendered=(${renderedContent.toString()})();
+      const textContent = (root ? rendered.text(root) : '').slice(0, 4000);
       const elements = [];
       const seen = new Set();
+      if (${publish}) window.__dingRefs = new Map();
 
       function buildSelector(el) {
         if (el.id) return '#' + CSS.escape(el.id);
@@ -218,21 +388,17 @@ async function captureSnapshot(maxElements = 80, includeAxTree = true): Promise<
         return 'view';
       }
 
-      function isVisible(r) {
-        return r.width > 0 && r.height > 0;
-      }
-
       const nodes = root ? root.querySelectorAll('input, textarea, button, a, [id], [class]') : [];
       for (const el of nodes) {
         if (elements.length >= MAX) break;
         const tag = el.tagName.toLowerCase();
         if (tag === 'script' || tag === 'style') continue;
         const r = el.getBoundingClientRect();
-        if (!isVisible(r)) continue;
+        if (!rendered.visible(el)) continue;
 
         const isInput = tag === 'input' || tag === 'textarea';
         const isButton = tag === 'button' || el.getAttribute('role') === 'button';
-        const rawText = (el.innerText || '').trim();
+        const rawText = rendered.text(el);
         const hasDirectText = Array.from(el.childNodes).some((n) => n.nodeType === 3 && n.textContent && n.textContent.trim());
         const hasCustomIdOrClass = Boolean(el.id || (typeof el.className === 'string' && el.className.split(/\\s+/).some((c) => c && !c.startsWith('a-') && !c.startsWith('am-'))));
 
@@ -244,7 +410,8 @@ async function captureSnapshot(maxElements = 80, includeAxTree = true): Promise<
         if (seen.has(key)) continue;
         seen.add(key);
 
-        const ref = 'e' + (elements.length + 1);
+        const ref = 'e' + (elements.length + 1) + '@${version}';
+        if (${publish}) window.__dingRefs.set(ref, { el, signature: el.outerHTML });
         elements.push({
           ref,
           role: inferRole(el),
@@ -263,13 +430,13 @@ async function captureSnapshot(maxElements = 80, includeAxTree = true): Promise<
           },
         });
       }
-      return { textContent, elements };
+      return { mounted: !!document.getElementById('__react-content')?.firstElementChild, textContent, elements };
     })()`,
     returnByValue: true,
   });
 
-  const val = evalRes.result?.value ?? { textContent: '', elements: [] };
-  lastElements = val.elements;
+  const val = evalRes.result?.value ?? { mounted: false, textContent: '', elements: [] };
+  if (publish) lastElements = val.elements;
 
   let axTree: Array<{ role: string; name: string }> | undefined;
   if (includeAxTree) {
@@ -277,8 +444,17 @@ async function captureSnapshot(maxElements = 80, includeAxTree = true): Promise<
       const ax = await cdp.send<{
         nodes?: Array<{ role?: { value?: string }; name?: { value?: string } }>;
       }>('Accessibility.getFullAXTree', { frameId: frame.id });
+      const exposed = [val.textContent, ...val.elements.flatMap((e) => [e.text, e.placeholder, e.value])]
+        .filter(Boolean)
+        .join('\n')
+        .replace(/\s+/g, ' ');
       axTree = (ax.nodes ?? [])
-        .filter((n) => n.name?.value && n.role?.value !== 'InlineTextBox')
+        .filter(
+          (n) =>
+            n.name?.value &&
+            n.role?.value !== 'InlineTextBox' &&
+            exposed.includes(String(n.name.value).replace(/\s+/g, ' ')),
+        )
         .slice(0, 60)
         .map((n) => ({ role: n.role?.value ?? 'unknown', name: String(n.name?.value) }));
     } catch {
@@ -286,103 +462,343 @@ async function captureSnapshot(maxElements = 80, includeAxTree = true): Promise<
     }
   }
 
-  return {
+  lastSnapshot = {
+    device: measured,
+    mounted: val.mounted,
+    version,
     pageRoute: frame.name || frame.url,
     textContent: val.textContent,
     elements: val.elements,
     ...(axTree ? { axTree } : {}),
   };
+  return lastSnapshot;
 }
 
-async function resolveElementForInteraction(opts: {
-  ref?: string;
-  selector?: string;
-  text?: string;
-  preferInput?: boolean;
-}): Promise<SimulatorElement | undefined> {
-  if (opts.ref) {
-    const cached = lastElements.find((e) => e.ref === opts.ref);
-    if (cached) return cached;
-    await captureSnapshot(150, false);
-    return lastElements.find((e) => e.ref === opts.ref);
+class PageError extends Error {
+  constructor(
+    readonly code: ErrorCode,
+    readonly details: unknown,
+    message: string = code,
+  ) {
+    super(message);
   }
-
-  if (!cdp) return undefined;
+}
+function fail(id: string, err: unknown) {
+  send({
+    id,
+    type: 'result',
+    ok: false,
+    errorCode: err instanceof PageError ? err.code : 'SDK_ERROR',
+    errorMessage: err instanceof Error ? err.message : String(err),
+    data: err instanceof PageError ? err.details : undefined,
+  });
+}
+const buildState: Partial<SimulatorStatus> = { buildOwner: 'simulator', buildPhase: 'compiling' };
+function compiled() {
+  if (buildState.compiledAt && buildState.buildPhase === 'compiling')
+    buildState.rebuiltAt = new Date().toISOString();
+  buildState.compiledAt = new Date().toISOString();
+  buildState.buildPhase = 'done';
+  delete buildState.buildError;
+  lastElements = [];
+}
+async function inspect(contextId: number, opts: Record<string, unknown>, checkOnly: boolean) {
+  const response = await cdp!.send<{
+    result: { value?: Awaited<ReturnType<typeof locate>> };
+    exceptionDetails?: unknown;
+  }>('Runtime.evaluate', {
+    contextId,
+    expression:
+      '(' +
+      locate.toString() +
+      ')(' +
+      JSON.stringify(opts) +
+      ',' +
+      checkOnly +
+      ',(' +
+      renderedContent.toString() +
+      ')())',
+    returnByValue: true,
+    awaitPromise: true,
+  });
+  if (response.exceptionDetails || !response.result.value) {
+    if (checkOnly && !opts.selector) throw Error('Page context is changing');
+    throw new PageError('INVALID_INPUT', {}, 'Invalid locator or page context');
+  }
+  return response.result.value;
+}
+async function resolveElementForInteraction(opts: Record<string, unknown>): Promise<SimulatorElement> {
+  const saved = opts.ref ? lastElements.find((e) => e.ref === opts.ref) : undefined;
+  if (opts.ref && !saved) throw new PageError('STALE_REF', { ref: opts.ref });
   const { frame, contextId } = await resolveActivePageFrame();
-  const { ox, oy, scaleX, scaleY } = await getPageFrameOffset(frame.name);
-
-  if (opts.selector) {
-    const res = await cdp.send<{ result?: { value?: SimulatorElement | null } }>('Runtime.evaluate', {
-      ...(contextId !== undefined ? { contextId } : {}),
-      expression: `(() => {
-        const sel = ${JSON.stringify(opts.selector)};
-        const preferInput = ${Boolean(opts.preferInput)};
-        let el = null;
-        if (preferInput) {
-          el = document.querySelector(sel + ' input, ' + sel + ' textarea') || document.querySelector(sel);
-        } else {
-          el = document.querySelector(sel);
-        }
-        if (!el) return null;
-        const r = el.getBoundingClientRect();
-        if (r.width <= 0 || r.height <= 0) return null;
-        return {
-          ref: 'sel',
-          role: el.tagName.toLowerCase() === 'input' || el.tagName.toLowerCase() === 'textarea' ? 'textbox' : 'view',
-          tag: el.tagName.toLowerCase(),
-          text: (el.innerText || '').trim().slice(0, 120) || undefined,
-          placeholder: el.getAttribute('placeholder') || undefined,
-          id: el.id || undefined,
-          selector: sel,
-          rect: {
-            x: Math.round((${ox} + r.left * ${scaleX}) * 100) / 100,
-            y: Math.round((${oy} + r.top * ${scaleY}) * 100) / 100,
-            width: Math.round(r.width * ${scaleX} * 100) / 100,
-            height: Math.round(r.height * ${scaleY} * 100) / 100,
-          },
-        };
-      })()`,
-      returnByValue: true,
-    });
-    if (res.result?.value) return res.result.value;
-  }
-
-  if (opts.text) {
-    const snap = await captureSnapshot(150, false);
-    const needle = opts.text.trim().toLowerCase();
-    const exact = snap.elements.find(
-      (e) => e.text?.toLowerCase() === needle || e.placeholder?.toLowerCase() === needle,
-    );
-    if (exact) return exact;
-    return snap.elements.find(
-      (e) => e.text?.toLowerCase().includes(needle) || e.placeholder?.toLowerCase().includes(needle),
-    );
-  }
-
-  return undefined;
+  const result = await inspect(contextId, opts, false);
+  if (result.error) throw new PageError(result.error, { candidates: result.candidates, ref: opts.ref });
+  if (!result.node) throw Error('Missing element');
+  const { ox, oy, scaleX, scaleY, clip } = await getPageFrameOffset(frame.name);
+  if (!clip || (saved && !lastElements.includes(saved))) throw new PageError('STALE_REF', {});
+  if ((await resolveActivePageFrame()).contextId !== contextId) throw new PageError('STALE_REF', {});
+  const { rect, tag, text } = result.node;
+  return {
+    ...(saved ?? { ref: '', selector: String(opts.selector ?? ''), role: tag, tag, text }),
+    rect: {
+      x: ox + rect.x * scaleX,
+      y: oy + rect.y * scaleY,
+      width: rect.width * scaleX,
+      height: rect.height * scaleY,
+    },
+  };
 }
-
+const normalize = (route: string) => route.split('?')[0].replace(/^\//, '');
+async function waitPage(condition: WaitCondition = {}, previous?: number) {
+  const end = Date.now() + (condition.timeoutMs ?? 10000);
+  const connection = cdp!;
+  connection.deadline = end;
+  try {
+    let snapshot: SimulatorSnapshot | undefined, lastError: string | undefined;
+    do {
+      try {
+        const { contextId } = await resolveActivePageFrame();
+        snapshot = await captureSnapshot(80, false, false);
+        const ready = !!(
+          snapshot.textContent ||
+          snapshot.elements.length ||
+          (condition.hidden && snapshot.mounted)
+        );
+        const routeMatches = !condition.route || normalize(snapshot.pageRoute) === normalize(condition.route);
+        const target =
+          condition.selector || condition.text
+            ? (await inspect(contextId, { selector: condition.selector, text: condition.text }, true)).found
+            : true;
+        const match = condition.hidden
+          ? condition.selector || condition.text
+            ? routeMatches && !target
+            : !routeMatches
+          : routeMatches && target;
+        if (
+          (ready || (condition.selector && target)) &&
+          match &&
+          contextId !== previous &&
+          (await resolveActivePageFrame()).contextId === contextId
+        ) {
+          const fresh = await captureSnapshot(80, false);
+          if (
+            fresh.pageRoute === snapshot.pageRoute &&
+            fresh.textContent === snapshot.textContent &&
+            (await resolveActivePageFrame()).contextId === contextId
+          )
+            return fresh;
+        }
+      } catch (e) {
+        if (e instanceof PageError) throw e;
+        lastError = String(e);
+      }
+      await new Promise((r) => setTimeout(r, Math.min(100, Math.max(0, end - Date.now()))));
+    } while (Date.now() < end);
+    throw new PageError(
+      'TIMEOUT',
+      {
+        condition,
+        pageRoute: snapshot?.pageRoute ?? null,
+        snapshot: snapshot ?? lastSnapshot,
+        historical: !snapshot && !!lastSnapshot,
+        lastError,
+      },
+      'Page condition timed out',
+    );
+  } finally {
+    connection.deadline = undefined;
+  }
+}
+async function control(id: string, command: string, payload: Record<string, unknown>) {
+  if (command === 'observe') {
+    const { contextId, frame } = await resolveActivePageFrame();
+    const check = await inspect(contextId, payload, true);
+    if (check.count === undefined || (await resolveActivePageFrame()).contextId !== contextId)
+      throw Error('Page changing');
+    send({
+      id,
+      type: 'result',
+      ok: true,
+      data: {
+        count: check.count,
+        valueMatches: check.valueMatches,
+        routeMatches: !!frame.name && normalize(frame.name) === normalize(String(payload.route ?? '')),
+      },
+    });
+    return;
+  }
+  if (command === 'mock') {
+    const data = await mocks.run(payload as { action: string });
+    send({ id, type: 'result', ok: true, data });
+    return;
+  }
+  if (command === 'network') {
+    if (!browserNetwork || !logicNetwork) throw Error('Network unavailable');
+    if (payload.action !== 'status') {
+      const profile = (payload.action === 'reset' ? 'normal' : payload.action) as Profile;
+      const latency = profile === 'weak' ? Number(payload.latencyMs ?? 800) : 0;
+      await browserNetwork.set(profile, latency);
+      logicNetwork.profile = profile;
+      logicNetwork.latencyMs = latency;
+    }
+    await logicNetwork.sync();
+    send({
+      id,
+      type: 'result',
+      ok: true,
+      data: {
+        running: true,
+        profile: logicNetwork.profile,
+        latencyMs: logicNetwork.latencyMs,
+        logicAPIs: logicNetwork.supported,
+        chrome: browserNetwork.available,
+      },
+    });
+    return;
+  }
+  const wait = { ...(payload.wait as WaitCondition) };
+  if (command === 'batch_screenshot') {
+    send({ id, type: 'result', ok: true, data: await batch(payload, wait) });
+    return;
+  }
+  if (command === 'set_device' || command === 'reset_device') {
+    const original = device;
+    try {
+      const input = payload.device as DeviceInput;
+      const next =
+        command === 'reset_device'
+          ? resolveDevice()
+          : resolveDevice(
+              !input.preset && !input.width && !input.height
+                ? {
+                    ...device,
+                    ...input,
+                    ...(input.orientation && input.orientation !== device.orientation
+                      ? { safeArea: input.safeArea }
+                      : {}),
+                  }
+                : input,
+            );
+      const snapshot = await switchDevice(next, wait);
+      send({
+        id,
+        type: 'result',
+        ok: true,
+        data: { ready: true, device: measured, pageRoute: snapshot.pageRoute, snapshot },
+      });
+    } catch (e) {
+      if (original !== device) await switchDevice(original, {});
+      throw e;
+    }
+    return;
+  }
+  if (command === 'get_device') {
+    const { frame } = await resolveActivePageFrame();
+    send({ id, type: 'result', ok: true, data: { device: measured, pageRoute: frame.name } });
+    return;
+  }
+  if (command === 'status' || command === 'get_route') {
+    let snap: SimulatorSnapshot | undefined;
+    try {
+      snap = await captureSnapshot(30, false, false);
+    } catch {}
+    send({
+      id,
+      type: 'result',
+      ok: true,
+      data: {
+        ...buildState,
+        device: snap?.device,
+        running: !!cdp,
+        ready: !!(snap?.elements.length || snap?.textContent || snap?.mounted),
+        pageRoute: snap?.pageRoute,
+        projectPath: currentProjectPath,
+        chromePath: currentChromePath,
+        simulatorUrl: currentSimulatorUrl,
+        startedAt,
+      },
+    });
+    return;
+  }
+  let previous: number | undefined;
+  if (command === 'get_pages' || command === 'navigate' || command === 'back') {
+    const page = String(payload.page ?? '');
+    if (
+      command === 'navigate' &&
+      (!/^\/?[\w.-]+(?:\/[\w.-]+)*$/.test(page) || page.split('/').some((s) => s === '.' || s === '..'))
+    )
+      throw new PageError('INVALID_INPUT', {}, 'Expected a local page path');
+    previous = (await resolveActivePageFrame()).contextId;
+    const pages = await runtimePages(
+      command,
+      '/' + normalize(page) + (payload.pageQuery ? '?' + payload.pageQuery : ''),
+    );
+    if (command === 'get_pages') {
+      send({
+        id,
+        type: 'result',
+        ok: true,
+        data: { pages: pages.map((p) => '/' + normalize(p)), pageRoute: '/' + normalize(pages.at(-1) ?? '') },
+      });
+      return;
+    }
+    wait.route ??= command === 'navigate' ? page : pages.at(-2);
+  }
+  if (command === 'reload') {
+    previous = (await resolveActivePageFrame().catch(() => undefined))?.contextId;
+    contextsByFrame.clear();
+    lastElements = [];
+    await cdp!.send('Page.reload', { ignoreCache: true });
+  }
+  const snapshot = await waitPage(wait, previous);
+  await mocks.refresh();
+  send({
+    id,
+    type: 'result',
+    ok: true,
+    data: {
+      ready: true,
+      pageRoute: snapshot.pageRoute,
+      snapshot,
+      ...(command === 'reload' ? { reloaded: true } : {}),
+    },
+  });
+}
 async function cleanupResources(): Promise<void> {
+  lastSnapshot = undefined;
+  browserNetwork?.dispose();
+  logicNetwork?.dispose();
+  browserNetwork = undefined;
+  logicNetwork = undefined;
+  stopRuntime();
   if (cdp) {
     cdp.close();
     cdp = undefined;
   }
   contextsByFrame.clear();
   lastElements = [];
-  if (chromeProc && !chromeProc.killed) {
-    chromeProc.kill('SIGKILL');
+  if (chromeProc && !chromeProc.killed && chromeProc.exitCode === null && !chromeProc.signalCode) {
+    const proc = chromeProc;
+    await new Promise<void>((resolve) => {
+      proc.once('exit', () => resolve());
+      proc.kill('SIGTERM');
+      setTimeout(() => {
+        if (proc.exitCode === null && !proc.signalCode) proc.kill('SIGKILL');
+        resolve();
+      }, 900).unref();
+    });
   }
   chromeProc = undefined;
   if (devServer) {
     try {
-      await devServer.stop();
+      await Promise.race([devServer.stop(), new Promise((r) => setTimeout(r, 1200).unref())]);
     } catch {
       // ignore stop errors
     }
     devServer = undefined;
   }
   if (chromeProfileDir) {
-    await fs.rm(chromeProfileDir, { recursive: true, force: true }).catch(() => {});
+    await fs.rm(chromeProfileDir, { recursive: true, force: true, maxRetries: 3 }).catch(() => {});
     chromeProfileDir = undefined;
   }
   currentProjectPath = undefined;
@@ -432,11 +848,35 @@ async function handleStart(id: string, payload: Record<string, unknown>): Promis
     const compileDone = new Promise<void>((r) => {
       resolveDone = r;
     });
-    const build = await minidev.dev({ project: projectPath, hmr: true }, () => resolveDone?.());
+    if (closing) return;
+    const build = await minidev.dev({ project: projectPath, hmr: true }, () => {
+      compiled();
+      resolveDone?.();
+    });
     devServer = build.devServer;
-    devServer?.once('done', () => resolveDone?.());
+    devServer?.on('compile', () => {
+      buildState.buildPhase = 'compiling';
+      lastElements = [];
+    });
+    devServer?.on('done', () => {
+      compiled();
+      resolveDone?.();
+    });
+    devServer?.on('hmr-done', () => {
+      buildState.buildPhase = 'done';
+      buildState.hmrAt = new Date().toISOString();
+      delete buildState.buildError;
+      lastElements = [];
+    });
+    for (const event of ['error', 'hmr-error'])
+      devServer?.on(event, () => {
+        buildState.buildPhase = 'error';
+        buildState.buildError = event;
+        lastElements = [];
+      });
     await Promise.race([compileDone, new Promise((r) => setTimeout(r, 10_000))]);
 
+    if (closing) return;
     const sim = await minidev.devWebSimulator(
       {
         autoOpen: false,
@@ -451,6 +891,7 @@ async function handleStart(id: string, payload: Record<string, unknown>): Promis
       throw new Error('minidev.devWebSimulator did not return a bundled simulator URL');
     }
 
+    if (closing) return;
     chromeProfileDir = await fs.mkdtemp(path.join(os.tmpdir(), 'ding-sim-chrome-'));
     chromeProc = spawn(
       chromePath,
@@ -476,6 +917,10 @@ async function handleStart(id: string, payload: Record<string, unknown>): Promis
           resolve(m[1]);
         }
       });
+      chromeProc?.once('error', (err) => {
+        clearTimeout(timer);
+        reject(err);
+      });
       chromeProc?.once('exit', (code) => {
         clearTimeout(timer);
         reject(new Error(`Chrome exited prematurely with code ${code ?? 'unknown'}`));
@@ -487,7 +932,9 @@ async function handleStart(id: string, payload: Record<string, unknown>): Promis
     for (let i = 0; i < 20; i += 1) {
       await new Promise((r) => setTimeout(r, 300));
       try {
-        const targets = await httpGetJson<Array<{ type: string; webSocketDebuggerUrl?: string }>>(`${baseHttp}/json`);
+        const targets = await httpGetJson<Array<{ type: string; webSocketDebuggerUrl?: string }>>(
+          `${baseHttp}/json`,
+        );
         pageTarget = targets.find((t) => t.type === 'page' && t.webSocketDebuggerUrl);
         if (pageTarget) break;
       } catch {
@@ -499,13 +946,40 @@ async function handleStart(id: string, payload: Record<string, unknown>): Promis
     }
 
     cdp = new CdpClient(pageTarget.webSocketDebuggerUrl);
+    const connection = cdp;
+    const disconnected = () => {
+      if (cdp === connection) shutdown();
+    };
+    cdp.on('disconnected', disconnected);
+    chromeProc.once('exit', disconnected);
+    cdp.on('Runtime.executionContextsCleared', () => {
+      contextsByFrame.clear();
+      lastElements = [];
+    });
+    cdp.on('Runtime.executionContextDestroyed', (p) => {
+      for (const [k, v] of contextsByFrame) if (v === p.executionContextId) contextsByFrame.delete(k);
+    });
     cdp.on('Runtime.executionContextCreated', (p) => {
-      const ctx = p.context as { id?: number; auxData?: { frameId?: string; isDefault?: boolean } } | undefined;
+      const ctx = p.context as
+        { id?: number; auxData?: { frameId?: string; isDefault?: boolean } } | undefined;
       if (ctx?.id !== undefined && ctx.auxData?.frameId && ctx.auxData.isDefault) {
         contextsByFrame.set(ctx.auxData.frameId, ctx.id);
       }
     });
+    observeConsole((type, message) =>
+      send({
+        id: activeCommandId,
+        type: 'event',
+        level: type === 'error' ? 'error' : type === 'warning' || type === 'warn' ? 'warn' : 'info',
+        message: '[logic] ' + diagnosticLabel(message),
+      }),
+    );
+    const isPageContext = (id: unknown) =>
+      Array.from(contextsByFrame).some(
+        ([frame, context]) => context === id && browserNetwork?.hasFrame(frame),
+      );
     cdp.on('Runtime.consoleAPICalled', (p) => {
+      if (!isPageContext(p.executionContextId)) return;
       const typeStr = String(p.type ?? 'log');
       const level =
         typeStr === 'error'
@@ -515,57 +989,52 @@ async function handleStart(id: string, payload: Record<string, unknown>): Promis
             : typeStr === 'debug'
               ? 'debug'
               : 'info';
-      const args = Array.isArray(p.args)
-        ? (p.args as Array<{
-            value?: unknown;
-            description?: string;
-            preview?: { properties?: Array<{ name?: string; value?: string }> };
-          }>)
-        : [];
-      const msg = args
-        .map((a) => {
-          if (a.value !== undefined) return String(a.value);
-          if (a.preview?.properties?.length) {
-            const props = a.preview.properties
-              .slice(0, 8)
-              .map((prop) => `${prop.name}: ${prop.value}`)
-              .join(', ');
-            return `{ ${props} }`;
-          }
-          return a.description ?? '';
-        })
-        .join(' ');
+      const first = Array.isArray(p.args) ? p.args[0] : undefined;
+      const msg = diagnosticLabel(typeof first?.value === 'string' ? first.value : '[object]');
       if (msg) {
         send({ id: activeCommandId, type: 'event', level, message: `[simulator] ${msg}` });
       }
     });
     cdp.on('Runtime.exceptionThrown', (p) => {
-      const details = p.exceptionDetails as { text?: string; exception?: { description?: string } } | undefined;
+      if (!isPageContext((p.exceptionDetails as { executionContextId?: number })?.executionContextId)) return;
+      const details = p.exceptionDetails as
+        { text?: string; exception?: { description?: string } } | undefined;
       const msg = `${details?.text ?? 'Runtime exception'} ${details?.exception?.description ?? ''}`.trim();
-      send({ id: activeCommandId, type: 'event', level: 'error', message: `[simulator exception] ${msg}` });
+      send({
+        id: activeCommandId,
+        type: 'event',
+        level: 'error',
+        message: `[simulator exception] ${diagnosticLabel(msg)}`,
+      });
     });
 
     await cdp.send('Runtime.enable');
     await cdp.send('Page.enable');
+    browserNetwork = new BrowserNetwork(cdp, new URL(simUrl).origin, reportNetwork);
+    await browserNetwork
+      .start()
+      .catch(() => send({ id, type: 'event', level: 'warn', message: 'Network monitoring unavailable' }));
+    logicNetwork = new LogicNetwork(reportNetwork, () => mocks.refresh());
+    logicNetwork.start();
     await cdp.send('DOM.enable');
     await cdp.send('Accessibility.enable');
     await cdp.send('Emulation.setTouchEmulationEnabled', { enabled: true });
 
-    // Wait up to 8s for miniapp page content to mount
-    let initialRoute: string | undefined;
-    for (let i = 0; i < 16; i += 1) {
-      await new Promise((r) => setTimeout(r, 500));
-      try {
-        const snap = await captureSnapshot(30, false);
-        initialRoute = snap.pageRoute;
-        if (snap.textContent.length > 0 || snap.elements.length > 0) {
-          break;
-        }
-      } catch {
-        // page frame still booting
-      }
+    await changeMetrics(resolveDevice(payload.device as DeviceInput));
+    let initial: SimulatorSnapshot | undefined;
+    try {
+      initial = await waitPage({ timeoutMs: 15000, route: page, ...(payload.wait as WaitCondition) });
+    } catch (err) {
+      if (payload.wait || page || !(err instanceof PageError)) throw err;
+      send({
+        id,
+        type: 'event',
+        level: 'warn',
+        message: 'Page not ready. Use wait_for to retry.',
+        data: err.details,
+      });
     }
-
+    await logicNetwork.sync();
     currentProjectPath = projectPath;
     currentSimulatorUrl = simUrl;
     currentChromePath = chromePath;
@@ -575,13 +1044,17 @@ async function handleStart(id: string, payload: Record<string, unknown>): Promis
       running: true,
       projectPath: currentProjectPath,
       simulatorUrl: currentSimulatorUrl,
-      pageRoute: initialRoute,
+      ...buildState,
+      device: measured,
+      ready: !!initial,
+      pageRoute: initial?.pageRoute,
       startedAt,
       chromePath: currentChromePath,
     };
     send({ id, type: 'result', ok: true, data: status });
   } catch (err) {
     await cleanupResources();
+    if (err instanceof PageError) return fail(id, err);
     send({
       id,
       type: 'result',
@@ -592,24 +1065,15 @@ async function handleStart(id: string, payload: Record<string, unknown>): Promis
   }
 }
 
-async function handleReload(id: string): Promise<void> {
-  if (!cdp) {
-    send({ id, type: 'result', ok: false, errorCode: 'SIMULATOR_NOT_RUNNING', errorMessage: '模拟器尚未启动' });
-    return;
-  }
-  try {
-    contextsByFrame.clear();
-    await cdp.send('Page.reload', { ignoreCache: true });
-    await new Promise((r) => setTimeout(r, 2500));
-    send({ id, type: 'result', ok: true, data: { reloaded: true } });
-  } catch (err) {
-    send({ id, type: 'result', ok: false, errorCode: 'SDK_ERROR', errorMessage: err instanceof Error ? err.message : String(err) });
-  }
-}
-
 async function handleSnapshot(id: string, payload: Record<string, unknown>): Promise<void> {
   if (!cdp) {
-    send({ id, type: 'result', ok: false, errorCode: 'SIMULATOR_NOT_RUNNING', errorMessage: '模拟器尚未启动' });
+    send({
+      id,
+      type: 'result',
+      ok: false,
+      errorCode: 'SIMULATOR_NOT_RUNNING',
+      errorMessage: '模拟器尚未启动',
+    });
     return;
   }
   try {
@@ -618,17 +1082,23 @@ async function handleSnapshot(id: string, payload: Record<string, unknown>): Pro
     const snap = await captureSnapshot(maxElements, includeAxTree);
     send({ id, type: 'result', ok: true, data: snap });
   } catch (err) {
-    send({ id, type: 'result', ok: false, errorCode: 'SDK_ERROR', errorMessage: err instanceof Error ? err.message : String(err) });
+    fail(id, err);
   }
 }
 
 async function handleInteract(id: string, payload: Record<string, unknown>): Promise<void> {
   if (!cdp) {
-    send({ id, type: 'result', ok: false, errorCode: 'SIMULATOR_NOT_RUNNING', errorMessage: '模拟器尚未启动' });
+    send({
+      id,
+      type: 'result',
+      ok: false,
+      errorCode: 'SIMULATOR_NOT_RUNNING',
+      errorMessage: '模拟器尚未启动',
+    });
     return;
   }
   try {
-    const action = String(payload.action) as 'tap' | 'input' | 'clear' | 'scroll';
+    const action = String(payload.action) as SimulatorInteractOptions['action'];
     const ref = typeof payload.ref === 'string' ? payload.ref : undefined;
     const selector = typeof payload.selector === 'string' ? payload.selector : undefined;
     const text = typeof payload.text === 'string' ? payload.text : undefined;
@@ -638,40 +1108,76 @@ async function handleInteract(id: string, payload: Record<string, unknown>): Pro
     const returnSnapshot = payload.returnSnapshot !== false;
 
     let matched: SimulatorElement | undefined;
-    if (action !== 'scroll' || ref || selector || text) {
-      matched = await resolveElementForInteraction({
-        ref,
-        selector,
-        text,
-        preferInput: action === 'input' || action === 'clear',
-      });
-      if (!matched && action !== 'scroll') {
-        send({
-          id,
-          type: 'result',
-          ok: false,
-          errorCode: 'ELEMENT_NOT_FOUND',
-          errorMessage: `未找到匹配元素 (${JSON.stringify({ ref, selector, text })})`,
-          remediation: '先调用 ding_snapshot 查看当前页面的最新 ref、selector 和文本',
+    const { contextId, frame } = await resolveActivePageFrame();
+    if (ref || selector || text || Object.keys(payload.attributes ?? {}).length)
+      matched = await resolveElementForInteraction(payload);
+    const { clip } = await getPageFrameOffset(frame.name);
+    if (!clip || (await resolveActivePageFrame()).contextId !== contextId)
+      throw new PageError('STALE_REF', {});
+    // A pull gesture may temporarily displace the frame. Only target its visible intersection.
+    const bottom = Math.min(device.height, clip.y + clip.height);
+    clip.y = Math.max(0, clip.y);
+    clip.height = bottom - clip.y;
+    const box = matched?.rect ?? clip;
+    const cx = Number(payload.x ?? box.x + box.width / 2),
+      cy = Number(payload.y ?? box.y + box.height / 2);
+    const bounds = () => new PageError('INVALID_INPUT', { clip }, 'Coordinates outside visible page');
+    if (!inside(clip, cx, cy)) throw bounds();
+    if (['tap', 'long_press', 'drag', 'swipe', 'pull_refresh', 'load_more'].includes(action)) {
+      if (!(await gesture(cdp, payload as unknown as SimulatorInteractOptions, clip, cx, cy))) throw bounds();
+    } else if (action === 'hide_keyboard') {
+      await cdp.send('Runtime.evaluate', { contextId, expression: 'document.activeElement?.blur()' });
+    } else if (action === 'key') {
+      for (const type of ['keyDown', 'keyUp'])
+        await cdp.send('Input.dispatchKeyEvent', {
+          type,
+          key: payload.key,
+          code: payload.key,
+          windowsVirtualKeyCode: (
+            {
+              Enter: 13,
+              Tab: 9,
+              Escape: 27,
+              Backspace: 8,
+              ArrowLeft: 37,
+              ArrowUp: 38,
+              ArrowRight: 39,
+              ArrowDown: 40,
+            } as Record<string, number>
+          )[String(payload.key)],
         });
-        return;
-      }
-    }
-
-    const cx = matched ? matched.rect.x + matched.rect.width / 2 : 200;
-    const cy = matched ? matched.rect.y + matched.rect.height / 2 : 400;
-
-    if (action === 'tap') {
-      await cdp.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x: cx, y: cy }] });
-      await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
     } else if (action === 'input') {
-      await cdp.send('Input.dispatchMouseEvent', { type: 'mousePressed', x: cx, y: cy, button: 'left', clickCount: 1 });
-      await cdp.send('Input.dispatchMouseEvent', { type: 'mouseReleased', x: cx, y: cy, button: 'left', clickCount: 1 });
+      await cdp.send('Input.dispatchMouseEvent', {
+        type: 'mousePressed',
+        x: cx,
+        y: cy,
+        button: 'left',
+        clickCount: 1,
+      });
+      await cdp.send('Input.dispatchMouseEvent', {
+        type: 'mouseReleased',
+        x: cx,
+        y: cy,
+        button: 'left',
+        clickCount: 1,
+      });
       await new Promise((r) => setTimeout(r, 120));
       await cdp.send('Input.insertText', { text: value });
     } else if (action === 'clear') {
-      await cdp.send('Input.dispatchMouseEvent', { type: 'mousePressed', x: cx, y: cy, button: 'left', clickCount: 3 });
-      await cdp.send('Input.dispatchMouseEvent', { type: 'mouseReleased', x: cx, y: cy, button: 'left', clickCount: 3 });
+      await cdp.send('Input.dispatchMouseEvent', {
+        type: 'mousePressed',
+        x: cx,
+        y: cy,
+        button: 'left',
+        clickCount: 3,
+      });
+      await cdp.send('Input.dispatchMouseEvent', {
+        type: 'mouseReleased',
+        x: cx,
+        y: cy,
+        button: 'left',
+        clickCount: 3,
+      });
       await new Promise((r) => setTimeout(r, 80));
       await cdp.send('Input.dispatchKeyEvent', { type: 'keyDown', key: 'Backspace', code: 'Backspace' });
       await cdp.send('Input.dispatchKeyEvent', { type: 'keyUp', key: 'Backspace', code: 'Backspace' });
@@ -685,19 +1191,26 @@ async function handleInteract(id: string, payload: Record<string, unknown>): Pro
       });
     }
 
-    if (waitAfterMs > 0) {
+    if (!payload.wait && waitAfterMs > 0) {
       await new Promise((r) => setTimeout(r, Math.min(waitAfterMs, 5000)));
     }
 
-    const snapshot = returnSnapshot ? await captureSnapshot(80, false) : undefined;
+    const waited = payload.wait
+      ? await waitPage(payload.wait as WaitCondition).catch((e) => {
+          if (e instanceof PageError)
+            throw new PageError(e.code, { ...(e.details as object), action, dispatched: true }, e.message);
+          throw e;
+        })
+      : undefined;
+    const snapshot = returnSnapshot ? (waited ?? (await captureSnapshot(80, false))) : undefined;
     send({
       id,
       type: 'result',
       ok: true,
-      data: { action, matchedElement: matched, ...(snapshot ? { snapshot } : {}) },
+      data: { action, dispatched: true, matchedElement: matched, ...(snapshot ? { snapshot } : {}) },
     });
   } catch (err) {
-    send({ id, type: 'result', ok: false, errorCode: 'SDK_ERROR', errorMessage: err instanceof Error ? err.message : String(err) });
+    fail(id, err);
   }
 }
 
@@ -724,7 +1237,13 @@ async function getPhonePanelClip(): Promise<SimulatorRect | undefined> {
 
 async function handleScreenshot(id: string, payload: Record<string, unknown>): Promise<void> {
   if (!cdp) {
-    send({ id, type: 'result', ok: false, errorCode: 'SIMULATOR_NOT_RUNNING', errorMessage: '模拟器尚未启动' });
+    send({
+      id,
+      type: 'result',
+      ok: false,
+      errorCode: 'SIMULATOR_NOT_RUNNING',
+      errorMessage: '模拟器尚未启动',
+    });
     return;
   }
   try {
@@ -740,6 +1259,7 @@ async function handleScreenshot(id: string, payload: Record<string, unknown>): P
         : path.join(os.tmpdir(), `dingtalk-sim-${Date.now()}.png`);
 
     let clip: SimulatorRect | undefined;
+    if (clipMode !== 'full') await resolveActivePageFrame();
     if (clipMode === 'phone') {
       clip = await getPhonePanelClip();
       if (!clip) {
@@ -751,37 +1271,48 @@ async function handleScreenshot(id: string, payload: Record<string, unknown>): P
       clip = (await getPageFrameOffset(frame.name)).clip;
     }
 
-    const shot = await cdp.send<{ data: string }>('Page.captureScreenshot', {
-      format: 'png',
-      ...(clip ? { clip: { ...clip, scale: 1 } } : {}),
-    });
-    const buf = Buffer.from(shot.data, 'base64');
-    await fs.mkdir(path.dirname(savePath), { recursive: true });
-    await fs.writeFile(savePath, buf);
-
-    const res: SimulatorScreenshotResult = {
+    if (clipMode !== 'full' && !clip) throw Error('Page clip unavailable');
+    const { bytes, base64, dimensions } = await capturePng(savePath, clip);
+    const res = {
       filePath: savePath,
-      bytes: buf.length,
+      device: measured,
+      ...dimensions,
+      bytes,
       clipped: Boolean(clip),
-      base64: shot.data,
+      base64,
       ...(clip ? { clip } : {}),
     };
     send({ id, type: 'result', ok: true, data: res });
   } catch (err) {
-    send({ id, type: 'result', ok: false, errorCode: 'SDK_ERROR', errorMessage: err instanceof Error ? err.message : String(err) });
+    fail(id, err);
   }
 }
 
-process.on('message', (raw: ParentToWorkerMessage) => {
-  if ('type' in raw && raw.type === 'shutdown') {
-    void cleanupResources().finally(() => process.exit(0));
+let closing = false;
+function shutdown() {
+  if (closing) return;
+  closing = true;
+  void cleanupResources().finally(() => process.exit(0));
+}
+process.on('disconnect', shutdown);
+process.on('SIGTERM', shutdown);
+process.on('message', (raw: ParentToWorkerMessage | { type: 'endpoint'; url: string }) => {
+  if ('type' in raw) {
+    if (raw.type === 'endpoint') setEndpoint(raw.url);
+    else shutdown();
     return;
   }
-  if ('command' in raw) {
-    if (raw.command === 'start') void handleStart(raw.id, raw.payload);
-    else if (raw.command === 'reload') void handleReload(raw.id);
-    else if (raw.command === 'snapshot') void handleSnapshot(raw.id, raw.payload);
-    else if (raw.command === 'interact') void handleInteract(raw.id, raw.payload);
-    else if (raw.command === 'screenshot') void handleScreenshot(raw.id, raw.payload);
-  }
+  if (closing) return;
+  const { command, id, payload } = raw;
+  const handler =
+    command === 'start'
+      ? handleStart
+      : command === 'snapshot'
+        ? handleSnapshot
+        : command === 'interact'
+          ? handleInteract
+          : command === 'screenshot'
+            ? handleScreenshot
+            : undefined;
+  void (handler ? handler(id, payload) : control(id, command, payload)).catch((err) => fail(id, err));
 });

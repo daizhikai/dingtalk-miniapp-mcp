@@ -9,10 +9,14 @@ export interface AppendLogInput {
   category?: string;
   data?: unknown;
   sessionId?: string;
+  requestId?: string;
   timestamp?: string;
 }
 
 export interface LogQueryOptions {
+  sessionId?: string;
+  until?: string;
+  requestId?: string;
   source?: 'all' | LogSource;
   level?: 'all' | LogLevel;
   keyword?: string;
@@ -43,13 +47,19 @@ const CLUSTER_RULES: Array<{
 }> = [
   {
     category: 'auth_error',
-    match: (e) => /\b(401|403|unauthorized|invalid token|getAuthCode|auth fail|鉴权失败)\b/i.test(e.message),
+    match: (e) =>
+      e.category !== 'network' &&
+      /\b(401|403|unauthorized|invalid token|getAuthCode|auth fail|鉴权失败)\b/i.test(e.message),
     suggestion: '检查钉钉免登授权流程、miniAppId/token 配置或服务端权限范围',
   },
   {
     category: 'network_error',
-    match: (e) => /\b(httpRequest|my\.request|ECONNREFUSED|ETIMEDOUT|timeout|502|503|504|network error|域名不在白名单)\b/i.test(e.message),
-    suggestion: '检查接口域名是否配置在钉钉开发者后台安全域名白名单中，以及后端服务连通性',
+    match: (e) =>
+      e.category === 'network' ||
+      /\b(httpRequest|my\.request|ECONNREFUSED|ETIMEDOUT|timeout|502|503|504|network error|域名不在白名单)\b/i.test(
+        e.message,
+      ),
+    suggestion: '按 requestId 检查状态码、耗时与失败分类，时间相近的日志仅供参考',
   },
   {
     category: 'dd_jsapi_error',
@@ -64,7 +74,7 @@ const CLUSTER_RULES: Array<{
   {
     category: 'compile_syntax',
     match: (e) =>
-      e.source === 'build' ||
+      (e.source === 'build' && e.level === 'error' && /compile|syntax/i.test(e.message)) ||
       /error\[Parse\]|Failed to compile|Module build failed|\b(SyntaxError|AXML|ACSS|compile failed|编译失败)\b/i.test(
         e.message,
       ),
@@ -72,7 +82,10 @@ const CLUSTER_RULES: Array<{
   },
   {
     category: 'js_runtime_exception',
-    match: (e) => /\b(TypeError|ReferenceError|RangeError|Unhandled|is not a function|Cannot read propert)\b/i.test(e.message),
+    match: (e) =>
+      /\b(TypeError|ReferenceError|RangeError|Unhandled|is not a function|Cannot read propert)\b/i.test(
+        e.message,
+      ),
     suggestion: '检查页面 data 初始化、异步回调空值保护与 this 指向',
   },
 ];
@@ -89,6 +102,7 @@ export class LogStore {
   append(input: AppendLogInput, secrets: string[] = []): LogEntry {
     const entry: LogEntry = {
       id: this.nextId++,
+      requestId: input.requestId,
       timestamp: input.timestamp ?? new Date().toISOString(),
       source: input.source,
       level: input.level,
@@ -113,6 +127,9 @@ export class LogStore {
 
     const filtered = this.entries.filter((e) => {
       if (source !== 'all' && e.source !== source) return false;
+      if (options.sessionId && e.sessionId !== options.sessionId) return false;
+      if (options.requestId && e.requestId !== options.requestId) return false;
+      if (options.until && Date.parse(e.timestamp) > Date.parse(options.until)) return false;
       if (level !== 'all' && e.level !== level) return false;
       if (!Number.isNaN(sinceMs) && Date.parse(e.timestamp) < sinceMs) return false;
       if (keyword && !e.message.toLowerCase().includes(keyword)) return false;
@@ -126,7 +143,7 @@ export class LogStore {
     };
   }
 
-  analyze(options: { source?: 'all' | LogSource; since?: string } = {}): {
+  analyze(options: LogQueryOptions = {}): {
     totalIssues: number;
     errorCount: number;
     warnCount: number;
@@ -138,6 +155,9 @@ export class LogStore {
     const relevant = this.entries.filter((e) => {
       if (e.level !== 'error' && e.level !== 'warn') return false;
       if (source !== 'all' && e.source !== source) return false;
+      if (options.sessionId && e.sessionId !== options.sessionId) return false;
+      if (options.requestId && e.requestId !== options.requestId) return false;
+      if (options.until && Date.parse(e.timestamp) > Date.parse(options.until)) return false;
       if (!Number.isNaN(sinceMs) && Date.parse(e.timestamp) < sinceMs) return false;
       return true;
     });
@@ -176,13 +196,18 @@ export class LogStore {
     };
   }
 
-  clear(source: 'all' | LogSource = 'all'): number {
+  clearNetwork(sessionId?: string) {
+    this.entries = this.entries.filter((e) => !e.requestId || (!!sessionId && sessionId !== e.sessionId));
+  }
+  clear(source: 'all' | LogSource = 'all', sessionId?: string): number {
     const before = this.entries.length;
-    if (source === 'all') {
+    if (source === 'all' && !sessionId) {
       this.entries = [];
       return before;
     }
-    this.entries = this.entries.filter((e) => e.source !== source);
+    this.entries = this.entries.filter(
+      (e) => (source !== 'all' && e.source !== source) || (!!sessionId && sessionId !== e.sessionId),
+    );
     return before - this.entries.length;
   }
 }

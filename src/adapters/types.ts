@@ -127,6 +127,8 @@ export interface SimulatorActionResult<T = unknown> {
 }
 
 export interface SimulatorStartOptions {
+  device?: import('../core/device.js').DeviceInput;
+  wait?: import('../types.js').WaitCondition;
   projectPath: string;
   page?: string;
   pageQuery?: string;
@@ -135,18 +137,41 @@ export interface SimulatorStartOptions {
 }
 
 export interface SimulatorInteractOptions {
-  action: 'tap' | 'input' | 'clear' | 'scroll';
+  wait?: import('../types.js').WaitCondition;
+  parent?: string;
+  attributes?: Record<string, string>;
+  action:
+    | 'tap'
+    | 'input'
+    | 'clear'
+    | 'scroll'
+    | 'long_press'
+    | 'swipe'
+    | 'drag'
+    | 'pull_refresh'
+    | 'load_more'
+    | 'hide_keyboard'
+    | 'key';
   ref?: string;
   selector?: string;
   text?: string;
   value?: string;
+  x?: number;
+  y?: number;
+  toX?: number;
+  toY?: number;
+  durationMs?: number;
+  distance?: number;
+  direction?: string;
+  key?: string;
   deltaY?: number;
   waitAfterMs?: number;
   returnSnapshot?: boolean;
 }
 
 export interface SimulatorInteractResult {
-  action: 'tap' | 'input' | 'clear' | 'scroll';
+  action: SimulatorInteractOptions['action'];
+  dispatched?: boolean;
   matchedElement?: SimulatorElement;
   snapshot?: SimulatorSnapshot;
 }
@@ -155,14 +180,13 @@ export interface SimulatorAdapter {
   start(options: SimulatorStartOptions): Promise<SimulatorActionResult<SimulatorStatus>>;
   stop(): Promise<SimulatorActionResult<{ stopped: boolean }>>;
   status(): SimulatorStatus;
+  control?(command: string, payload: Record<string, unknown>): Promise<SimulatorActionResult>;
   reload(): Promise<SimulatorActionResult<{ reloaded: boolean }>>;
   snapshot(options?: {
     maxElements?: number;
     includeAxTree?: boolean;
   }): Promise<SimulatorActionResult<SimulatorSnapshot>>;
-  interact(
-    options: SimulatorInteractOptions,
-  ): Promise<SimulatorActionResult<SimulatorInteractResult>>;
+  interact(options: SimulatorInteractOptions): Promise<SimulatorActionResult<SimulatorInteractResult>>;
   screenshot(options?: {
     clipMode?: 'phone' | 'page' | 'full';
     fullFrame?: boolean;
