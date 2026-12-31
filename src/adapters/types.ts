@@ -1,4 +1,11 @@
-import type { DingtalkProjectType } from '../types.js';
+import type {
+  DingtalkProjectType,
+  ErrorCode,
+  SimulatorElement,
+  SimulatorScreenshotResult,
+  SimulatorSnapshot,
+  SimulatorStatus,
+} from '../types.js';
 
 export interface EnvProbeResult {
   nodeVersion: string;
@@ -109,4 +116,55 @@ export interface UploadResult {
 export interface DingtalkAdapter {
   preview(options: PreviewOptions): Promise<PreviewResult>;
   upload(options: UploadOptions): Promise<UploadResult>;
+}
+
+export interface SimulatorActionResult<T = unknown> {
+  ok: boolean;
+  data?: T;
+  errorCode?: ErrorCode;
+  errorMessage?: string;
+  remediation?: string;
+}
+
+export interface SimulatorStartOptions {
+  projectPath: string;
+  page?: string;
+  pageQuery?: string;
+  chromePath?: string;
+  timeoutMs?: number;
+}
+
+export interface SimulatorInteractOptions {
+  action: 'tap' | 'input' | 'clear' | 'scroll';
+  ref?: string;
+  selector?: string;
+  text?: string;
+  value?: string;
+  deltaY?: number;
+  waitAfterMs?: number;
+  returnSnapshot?: boolean;
+}
+
+export interface SimulatorInteractResult {
+  action: 'tap' | 'input' | 'clear' | 'scroll';
+  matchedElement?: SimulatorElement;
+  snapshot?: SimulatorSnapshot;
+}
+
+export interface SimulatorAdapter {
+  start(options: SimulatorStartOptions): Promise<SimulatorActionResult<SimulatorStatus>>;
+  stop(): Promise<SimulatorActionResult<{ stopped: boolean }>>;
+  status(): SimulatorStatus;
+  reload(): Promise<SimulatorActionResult<{ reloaded: boolean }>>;
+  snapshot(options?: {
+    maxElements?: number;
+    includeAxTree?: boolean;
+  }): Promise<SimulatorActionResult<SimulatorSnapshot>>;
+  interact(
+    options: SimulatorInteractOptions,
+  ): Promise<SimulatorActionResult<SimulatorInteractResult>>;
+  screenshot(options?: {
+    fullFrame?: boolean;
+    savePath?: string;
+  }): Promise<SimulatorActionResult<SimulatorScreenshotResult>>;
 }
